@@ -244,7 +244,7 @@ with tab_diag:
         m1.metric("Average current", f"{result.avg_current:.1f} A")
         m2.metric("Current unbalance", f"{result.current_unbalance_pct:.1f} %")
         m3.metric("Load vs rated", f"{result.load_ratio * 100:.0f} %")
-        m4.metric("Voltage unbalance", "not measured" if result.voltage_unbalance_pct is None
+        m4.metric("Voltage unbalance", "n/a" if result.voltage_unbalance_pct is None
                   else f"{result.voltage_unbalance_pct:.1f} %")
         for f in result.findings:
             st.markdown(f":{SEV_COLOR[f.severity]}[**{f.severity.upper()}**] **{f.title}**: {f.detail}")
@@ -270,9 +270,10 @@ with tab_diag:
             chart = pd.DataFrame(ts["hypotheses"])
             bars = alt.Chart(chart).mark_bar().encode(
                 x=alt.X("probability:Q", title="Probability %", scale=alt.Scale(domain=[0, 100])),
-                y=alt.Y("cause:N", sort="-x", title=None, axis=alt.Axis(labelLimit=260)),
+                y=alt.Y("cause:N", sort="-x", title=None,
+                        axis=alt.Axis(labelLimit=230, labelFontSize=12, labelPadding=6)),
                 tooltip=["cause", "probability"],
-            ).properties(height=40 * len(chart) + 20)
+            ).properties(height=max(150, 50 * len(chart)))  # room for long labels, even with 2 causes
             st.altair_chart(bars, width="stretch")
             if ss.ts_history:
                 st.markdown("**Checks done**")

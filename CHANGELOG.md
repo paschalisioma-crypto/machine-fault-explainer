@@ -2,6 +2,10 @@
 
 Versions follow [Semantic Versioning](https://semver.org): MAJOR.MINOR.PATCH.
 
+## 1.4.4 (2026-12-08)
+- UI: cause chart labels no longer overlap when only two causes remain; voltage
+  unbalance shows "n/a" instead of a cut-off "not measured".
+
 ## 1.4.3 (2026-12-08)
 - Speed: Flash-Lite models first (full Flash took 13 to 25 s per call in production),
   output capped at 1500 tokens.
