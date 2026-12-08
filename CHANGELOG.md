@@ -13,6 +13,9 @@ Changes from an outside review of the demo.
 - Symptom pills show their full text.
 - Low-confidence nameplate readings show as a warning, not a small caption.
 - Navy and amber theme.
+- Offline mode switch in the sidebar (rule engine only). Fixed: an empty key no longer falls back to the
+  key in the environment, so offline mode really is offline.
+- Demo nameplate is now a real photo (Malmbergs 0.37 kW, public domain, credited in the README).
 
 ## 1.4.4 (2026-12-08)
 - UI: cause chart labels no longer overlap when only two causes remain; voltage

@@ -205,3 +205,7 @@ evals/            Gemini evaluation on labelled cases
 
 - **Paschal Okoh** (solo): problem definition from industrial training, electrical fault
   logic, testing, demo.
+
+## Image credits
+- `sample_data/nameplate_malmbergs_0.37kW.jpg`: "Motor nameplate Malmbergs.jpg" by Olgailga2, Wikimedia Commons,
+  dedicated to the public domain (CC0). Used as the demo nameplate photo.

@@ -128,7 +128,12 @@ st.caption("AI maintenance copilot for three-phase motors: read the nameplate fr
            "Suggestions to verify on site, not a final diagnosis.")
 with st.sidebar:
     st.subheader("Setup")
-    if API_KEY:
+    st.toggle("Offline mode (no AI)", key="force_offline",
+              help="Use the built-in rule engine only: for sites with no signal, or to compare with Gemini.")
+    if ss.get("force_offline"):
+        API_KEY = ""  # empty, not None: None would fall back to the key in the environment
+        st.info("Offline mode: rule engine only. Photo reading is off.")
+    elif API_KEY:
         st.success("Gemini connected")
     else:
         st.warning("No Gemini key: offline rule-based mode. Photo features need the key.")
@@ -273,7 +278,12 @@ with tab_diag:
                                                       ss.photo_findings, API_KEY, MODEL, limiter=ss.limiter)
             ss.ts_pending = False
             ts = ss.ts_state
-        st.caption(f"Engine: Gemini ({active_model()})" if ss.ts_source == "gemini" else f"Engine: {ss.ts_source}")
+        if ss.ts_source == "gemini":
+            st.caption(f"Engine: Gemini ({active_model()})")
+        elif ss.get("force_offline"):
+            st.caption("Engine: offline rule engine (offline mode is on)")
+        else:
+            st.caption(f"Engine: offline rule engine, Gemini unavailable: {ss.ts_source}")
         hcol, ccol = st.columns([1, 1])
         with hcol:
             st.markdown("**Possible causes (updated after every check)**")

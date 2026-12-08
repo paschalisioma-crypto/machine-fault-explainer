@@ -215,3 +215,11 @@ def test_minimal_thinking_requested_and_dropped_if_rejected(fake):
     models.generate_content = picky
     assert llm.gemini_json("sys", ["a"], api_key="k") == {"ok": 7}
     assert seen[0] is not None and seen[1] is None
+
+
+def test_empty_key_means_offline_even_if_env_has_key(monkeypatch):
+    import pytest
+    from llm import LLMUnavailable, gemini_json
+    monkeypatch.setenv("GEMINI_API_KEY", "env-key-must-not-be-used")
+    with pytest.raises(LLMUnavailable):
+        gemini_json("sys", ["hi"], api_key="", use_cache=False)

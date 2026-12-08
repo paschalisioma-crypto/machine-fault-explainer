@@ -209,7 +209,8 @@ def gemini_json(system: str, parts: list, api_key: Optional[str] = None,
     parts: list of str, or (bytes, mime_type) tuples for images.
     """
     global _working_model
-    api_key = api_key or os.environ.get("GEMINI_API_KEY")
+    if api_key is None:  # "" means the caller chose offline mode: never fall back to the env key
+        api_key = os.environ.get("GEMINI_API_KEY")
     if not api_key:
         raise LLMUnavailable("no API key set")
     if os.environ.get("MFE_DISABLE_AI") == "1":
