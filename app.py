@@ -102,18 +102,17 @@ def apply_nameplate():
 
 
 def answer_check(option: str):
+    """Record the answer only; the AI call happens in the page body under a spinner."""
     nxt = ss.ts_state["next_check"]
     ss.ts_history = ss.ts_history + [{"check": nxt["question"], "how": nxt["how"],
                                       "answer": option, "note": ss.check_note.strip()}]
     ss.check_note = ""
-    ss.ts_state, ss.ts_source = next_step(ss.result, ss.symptoms, ss.notes, ss.ts_history,
-                                          ss.photo_findings, API_KEY, MODEL, limiter=ss.limiter)
+    ss.ts_pending = True
 
 
 def undo_check():
     ss.ts_history = ss.ts_history[:-1]
-    ss.ts_state, ss.ts_source = next_step(ss.result, ss.symptoms, ss.notes, ss.ts_history,
-                                          ss.photo_findings, API_KEY, MODEL, limiter=ss.limiter)
+    ss.ts_pending = True
 
 
 # ------------------------------------------------------------------ header
@@ -258,6 +257,12 @@ with tab_diag:
             st.caption("What could make this wrong: " + exp["uncertainty"])
 
         st.subheader("3. Guided troubleshooting")
+        if ss.get("ts_pending"):
+            with st.spinner("Gemini is re-ranking the causes with your answer..."):
+                ss.ts_state, ss.ts_source = next_step(ss.result, ss.symptoms, ss.notes, ss.ts_history,
+                                                      ss.photo_findings, API_KEY, MODEL, limiter=ss.limiter)
+            ss.ts_pending = False
+            ts = ss.ts_state
         st.caption(f"Engine: Gemini ({active_model()})" if ss.ts_source == "gemini" else f"Engine: {ss.ts_source}")
         hcol, ccol = st.columns([1, 1])
         with hcol:
@@ -282,9 +287,9 @@ with tab_diag:
                     st.write(nxt["how"])
                     st.caption(SAFETY[nxt["safety"]])
                     st.text_input("Optional note (reading, what you saw)", key="check_note")
-                    bcols = st.columns(len(nxt["options"]))
-                    for i, (bc, opt) in enumerate(zip(bcols, nxt["options"])):
-                        bc.button(opt, on_click=answer_check, args=(opt,), width="stretch",
+                    st.markdown("**What did you find?**")
+                    for i, opt in enumerate(nxt["options"]):  # one per line: full text, easy to tap
+                        st.button(opt, on_click=answer_check, args=(opt,), width="stretch",
                                   key=f"opt_{len(ss.ts_history)}_{i}")
             else:
                 with st.container(border=True):

@@ -32,19 +32,21 @@ if not log.handlers:
 
 DEFAULT_MODEL = "gemini-flash-latest"
 # Tried in order; the first model that answers is remembered.
-# Fast, widely available models first; the newest model is slowest under load.
+# Flash-Lite first: in production the full Flash models took 13 to 25 s (and hit 504s),
+# while this structured-JSON task does not need the larger model.
 CANDIDATE_MODELS = [
-    "gemini-3.6-flash",
-    "gemini-3.5-flash",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash",
     "gemini-3.7-flash",
     "gemini-flash-latest",
     "gemini-2.5-flash",
 ]
 
 REQUEST_TIMEOUT_S = 25          # per HTTP request
-TOTAL_BUDGET_S = 45             # whole call, all models and retries; then go offline
+TOTAL_BUDGET_S = 45
+MAX_OUTPUT_TOKENS = 1500        # our JSON replies are short; a cap keeps latency predictable             # whole call, all models and retries; then go offline
 RETRY_DELAY = 1.0               # base delay; grows 1x, 2x, 4x (+ jitter)
 MAX_ATTEMPTS_PER_MODEL = 3
 BREAKER_THRESHOLD = 3           # consecutive failed calls that open the breaker
@@ -247,7 +249,8 @@ def gemini_json(system: str, parts: list, api_key: Optional[str] = None,
             contents.append(types.Part.from_bytes(data=data, mime_type=mime))
         else:
             contents.append(p)
-    base = dict(system_instruction=system, response_mime_type="application/json", temperature=temperature)
+    base = dict(system_instruction=system, response_mime_type="application/json", temperature=temperature,
+                max_output_tokens=MAX_OUTPUT_TOKENS)
     try:
         # Structured diagnosis does not need long hidden reasoning; minimal thinking cuts
         # latency from 20 s+ (seen as 504s in production) to a few seconds.

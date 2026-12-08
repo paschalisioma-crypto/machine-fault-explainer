@@ -2,6 +2,12 @@
 
 Versions follow [Semantic Versioning](https://semver.org): MAJOR.MINOR.PATCH.
 
+## 1.4.3 (2026-12-08)
+- Speed: Flash-Lite models first (full Flash took 13 to 25 s per call in production),
+  output capped at 1500 tokens.
+- UX: answer buttons stacked one per line so their full text shows; a spinner now shows
+  while Gemini re-ranks causes after each answer.
+
 ## 1.4.2 (2026-12-08)
 - Fix: every model returned 504 at exactly the 20 s deadline because it was spending that
   time on hidden reasoning. Requests now ask for minimal thinking (dropped automatically
