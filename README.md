@@ -209,3 +209,6 @@ evals/            Gemini evaluation on labelled cases
 ## Image credits
 - `sample_data/nameplate_malmbergs_0.37kW.jpg`: "Motor nameplate Malmbergs.jpg" by Olgailga2, Wikimedia Commons,
   dedicated to the public domain (CC0). Used as the demo nameplate photo.
+- `sample_data/burned_contactor_asurnipal.jpg`: "Burned Contactor-01ASD.jpg" by Asurnipal, Wikimedia Commons,
+  licensed CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). Burned contact on one pole of a
+  star-delta starter contactor. Used unchanged (re-saved at 960 x 1280) as the demo damage photo.
