@@ -199,3 +199,19 @@ def test_total_time_budget_stops_and_goes_offline(fake, monkeypatch):
     with pytest.raises(llm.LLMUnavailable, match="did not answer within"):
         llm.gemini_json("sys", ["a"], api_key="k")
     assert len(models.calls) < len(llm.CANDIDATE_MODELS)
+
+
+def test_minimal_thinking_requested_and_dropped_if_rejected(fake):
+    seen = []
+    models = fake({FIRST: '{"ok": 7}'})
+    original = models.generate_content
+
+    def picky(model, contents, config):
+        seen.append(config.thinking_config)
+        if config.thinking_config is not None:
+            raise RuntimeError("400 INVALID_ARGUMENT. thinking_level is not supported for this model")
+        return original(model, contents, config)
+
+    models.generate_content = picky
+    assert llm.gemini_json("sys", ["a"], api_key="k") == {"ok": 7}
+    assert seen[0] is not None and seen[1] is None

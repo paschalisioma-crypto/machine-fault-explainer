@@ -43,8 +43,8 @@ CANDIDATE_MODELS = [
     "gemini-2.5-flash",
 ]
 
-REQUEST_TIMEOUT_S = 20          # per HTTP request
-TOTAL_BUDGET_S = 40             # whole call, all models and retries; then go offline
+REQUEST_TIMEOUT_S = 25          # per HTTP request
+TOTAL_BUDGET_S = 45             # whole call, all models and retries; then go offline
 RETRY_DELAY = 1.0               # base delay; grows 1x, 2x, 4x (+ jitter)
 MAX_ATTEMPTS_PER_MODEL = 3
 BREAKER_THRESHOLD = 3           # consecutive failed calls that open the breaker
@@ -247,9 +247,15 @@ def gemini_json(system: str, parts: list, api_key: Optional[str] = None,
             contents.append(types.Part.from_bytes(data=data, mime_type=mime))
         else:
             contents.append(p)
-    config = types.GenerateContentConfig(system_instruction=system,
-                                         response_mime_type="application/json",
-                                         temperature=temperature)
+    base = dict(system_instruction=system, response_mime_type="application/json", temperature=temperature)
+    try:
+        # Structured diagnosis does not need long hidden reasoning; minimal thinking cuts
+        # latency from 20 s+ (seen as 504s in production) to a few seconds.
+        config = types.GenerateContentConfig(**base, thinking_config=types.ThinkingConfig(
+            thinking_level=types.ThinkingLevel.MINIMAL))
+    except Exception:
+        config = types.GenerateContentConfig(**base)
+    plain_config = types.GenerateContentConfig(**base)
     try:
         client = genai.Client(api_key=api_key,
                               http_options=types.HttpOptions(timeout=REQUEST_TIMEOUT_S * 1000))
@@ -277,6 +283,10 @@ def gemini_json(system: str, parts: list, api_key: Optional[str] = None,
                     break
                 except Exception as exc:
                     msg = str(exc)
+                    if "thinking" in msg.lower() and config is not plain_config:
+                        config = plain_config  # this model rejects the thinking setting
+                        log.info("llm trace=%s model=%s rejected thinking_level, retrying without", trace, name)
+                        continue
                     last_error, kind = _short(msg, exc), _kind(msg)
                     log.warning("llm trace=%s error model=%s attempt=%d kind=%s err=%s", trace, name, attempt + 1, kind, last_error)
                     if kind == "transient" and attempt + 1 < MAX_ATTEMPTS_PER_MODEL:

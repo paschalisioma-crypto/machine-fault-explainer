@@ -227,9 +227,15 @@ with tab_diag:
             st.stop()
         ss.ts_history = []
         with st.spinner("Gemini is reviewing the evidence..."):
-            ss.explanation, ss.exp_source = explain(ss.result, ss.symptoms, ss.notes, API_KEY, MODEL, limiter=ss.limiter)
-            ss.ts_state, ss.ts_source = next_step(ss.result, ss.symptoms, ss.notes, [], ss.photo_findings,
-                                                  API_KEY, MODEL, limiter=ss.limiter)
+            # The assessment and the first troubleshooting step are independent:
+            # run them in parallel so the technician waits for one call, not two.
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                f_exp = pool.submit(explain, ss.result, ss.symptoms, ss.notes, API_KEY, MODEL, limiter=ss.limiter)
+                f_ts = pool.submit(next_step, ss.result, ss.symptoms, ss.notes, [], ss.photo_findings,
+                                   API_KEY, MODEL, limiter=ss.limiter)
+                ss.explanation, ss.exp_source = f_exp.result()
+                ss.ts_state, ss.ts_source = f_ts.result()
 
     result, exp, ts = ss.result, ss.explanation, ss.ts_state
     if result and exp and ts:

@@ -2,6 +2,12 @@
 
 Versions follow [Semantic Versioning](https://semver.org): MAJOR.MINOR.PATCH.
 
+## 1.4.2 (2026-12-08)
+- Fix: every model returned 504 at exactly the 20 s deadline because it was spending that
+  time on hidden reasoning. Requests now ask for minimal thinking (dropped automatically
+  if a model rejects it), and the first assessment and first troubleshooting step run in
+  parallel.
+
 ## 1.4.1 (2026-12-08)
 - Fix: live requests took over 50 s. `gemini-flash-latest` is retired for new keys and
   `gemini-3.7-flash` timed out under load, and the code retried the slow model.

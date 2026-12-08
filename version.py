@@ -1,2 +1,2 @@
 """Semantic version of the app: MAJOR.MINOR.PATCH (see CHANGELOG.md)."""
-__version__ = "1.4.1"
+__version__ = "1.4.2"
