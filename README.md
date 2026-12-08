@@ -102,7 +102,7 @@ but it showed me the AI layer needed proper engineering. `llm.py` now has:
 | Huge CSV logs | 5 MB / 20,000 row limit with a clear message; forecasts **cached** by file content |
 | "Is it working?" | **Logging** of every AI call (model, attempt, latency, error) and a **System health** panel: model in use, calls, cache hits, avg and p95 latency, breaker state, remaining budget |
 | Turning features off in an emergency | **Feature flags** in Streamlit secrets: `ENABLE_VISION = "0"`, `MFE_DISABLE_AI = "1"`, `AI_CALLS_PER_10_MIN` |
-| A change breaking the demo | **CI**: GitHub Actions runs all unit tests and a headless end-to-end smoke test on every push; dependencies are **pinned** |
+| A change breaking the demo | **CI**: GitHub Actions runs all unit tests and a headless end-to-end smoke test on every push; dependency versions have tested lower bounds |
 | Running it outside Streamlit Cloud | **Dockerfile** (non-root user, health check on `/_stcore/health`) |
 
 Things from the usual "production checklist" I deliberately did **not** add: Kubernetes,

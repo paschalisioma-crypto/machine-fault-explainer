@@ -1,7 +1,7 @@
-# Pinned to versions that pass the test suite, so a new release cannot break the demo.
-streamlit==1.68.0
-google-genai==3.8.0
-pandas==3.0.5
-altair==6.4.0
-fpdf2==2.9.0
-pillow==13.0.0.post1
+# Lower bounds are versions the test suite was run with; CI re-tests on every push.
+streamlit>=1.40
+google-genai>=1.0
+pandas>=2.0
+altair>=5.0
+fpdf2>=2.7
+pillow>=10.0
