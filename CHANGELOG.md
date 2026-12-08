@@ -2,6 +2,12 @@
 
 Versions follow [Semantic Versioning](https://semver.org): MAJOR.MINOR.PATCH.
 
+## 1.4.1 (2026-12-08)
+- Fix: live requests took over 50 s. `gemini-flash-latest` is retired for new keys and
+  `gemini-3.7-flash` timed out under load, and the code retried the slow model.
+  Now: fastest models first, no retry after a timeout, 20 s per request, 40 s total
+  budget, then an instant offline answer.
+
 ## 1.4.0 (2026-12-08)
 - Security: prompt-injection guard on every Gemini call; AI text and technician notes are
   sanitised before display (no HTML, links or images); XSRF protection on.

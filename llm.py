@@ -32,16 +32,19 @@ if not log.handlers:
 
 DEFAULT_MODEL = "gemini-flash-latest"
 # Tried in order; the first model that answers is remembered.
+# Fast, widely available models first; the newest model is slowest under load.
 CANDIDATE_MODELS = [
-    "gemini-flash-latest",
-    "gemini-3.7-flash",
     "gemini-3.6-flash",
     "gemini-3.5-flash",
     "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3.7-flash",
+    "gemini-flash-latest",
     "gemini-2.5-flash",
 ]
 
-REQUEST_TIMEOUT_S = 45          # per HTTP request
+REQUEST_TIMEOUT_S = 20          # per HTTP request
+TOTAL_BUDGET_S = 40             # whole call, all models and retries; then go offline
 RETRY_DELAY = 1.0               # base delay; grows 1x, 2x, 4x (+ jitter)
 MAX_ATTEMPTS_PER_MODEL = 3
 BREAKER_THRESHOLD = 3           # consecutive failed calls that open the breaker
@@ -119,8 +122,10 @@ def _kind(msg: str) -> str:
     low = msg.lower()
     if any(s in msg for s in ("NOT_FOUND", "404")) or "no longer available" in low or "not found" in low:
         return "retired"
+    if any(s in low for s in ("timed out", "timeout", "deadline")):
+        return "slow"  # retrying the same slow model just doubles the wait
     if any(s in msg for s in ("429", "RESOURCE_EXHAUSTED", "503", "UNAVAILABLE", "500", "INTERNAL")) \
-            or any(s in low for s in ("overloaded", "high demand", "timed out", "timeout", "deadline")):
+            or any(s in low for s in ("overloaded", "high demand")):
         return "transient"
     return "fatal"  # bad key, bad request: retrying cannot help
 
@@ -260,7 +265,12 @@ def gemini_json(system: str, parts: list, api_key: Optional[str] = None,
     last_error, resp, used = "no model available", None, None
     try:
         for name in order:
+            if time.perf_counter() - started > TOTAL_BUDGET_S:
+                last_error = f"Gemini did not answer within {TOTAL_BUDGET_S}s ({last_error})"
+                break
             for attempt in range(MAX_ATTEMPTS_PER_MODEL):
+                if time.perf_counter() - started > TOTAL_BUDGET_S:
+                    break
                 try:
                     resp = client.models.generate_content(model=name, contents=contents, config=config)
                     used = name
