@@ -104,7 +104,7 @@ VALID_URGENCY = {"run_normally", "monitor", "plan_repair", "stop_now"}
 
 
 def _clean(text: str) -> str:
-    return text.replace("—", ", ").replace("–", "-") if isinstance(text, str) else text
+    return text.replace("\u2014", ", ").replace("\u2013", "-") if isinstance(text, str) else text
 
 
 def validate_explanation(data: dict, result: AnalysisResult) -> dict:

@@ -1,16 +1,23 @@
-"""Machine Fault Explainer: Streamlit front end."""
+"""Machine Fault Explainer: AI maintenance copilot for three-phase motors."""
 
 from __future__ import annotations
 
 import os
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 
 from analysis import MotorReading, analyse
 from explainer import MACHINES, SYMPTOMS, explain
+from forecast import LIMITS, forecast, planner_brief, prepare
+from llm import LLMUnavailable
+from troubleshoot import next_step
+from vision import inspect_photo, read_nameplate
+from workorder import build_work_order
 
 st.set_page_config(page_title="Machine Fault Explainer", page_icon="⚡", layout="wide")
+HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def get_secret(name: str):
@@ -24,8 +31,6 @@ API_KEY = get_secret("GEMINI_API_KEY")
 MODEL = get_secret("GEMINI_MODEL")
 
 SAMPLES = {
-    "Healthy ribbon mixer": dict(machine="Ribbon mixer", rated=20.0, l1=15.2, l2=15.0, l3=15.4,
-                                 symptoms=[], notes="Routine weekly reading."),
     "Press losing a phase": dict(machine="Cube press", rated=10.0, l1=14.8, l2=15.1, l3=0.2,
                                  symptoms=["Overheating / hot motor body", "Humming but not starting"],
                                  notes="Motor hums loudly after a restart, body very hot."),
@@ -38,6 +43,9 @@ SAMPLES = {
     "Belt slipping on wrapper": dict(machine="Wrapper", rated=12.0, l1=2.4, l2=2.5, l3=2.3,
                                      symptoms=["Motor runs but machine does not move", "Unusual noise (grinding, squealing)"],
                                      notes="Squeal at start, wrapper drum not turning."),
+    "Healthy but noisy": dict(machine="Ribbon mixer", rated=20.0, l1=15.2, l2=15.0, l3=15.4,
+                              symptoms=["Excess vibration", "Unusual noise (grinding, squealing)"],
+                              notes="Grinding noise from the drive end since Monday."),
 }
 
 SEV_COLOR = {"ok": "green", "info": "blue", "warning": "orange", "critical": "red"}
@@ -47,46 +55,109 @@ URGENCY_TEXT = {
     "plan_repair": ("Plan a repair soon", "orange"),
     "stop_now": ("Stop the motor and investigate", "red"),
 }
-SAFETY_ICON = {"isolated": "🔒", "live_measurement": "⚠️", "visual": "👁️"}
+SAFETY = {"isolated": "🔒 Isolate, lock out and prove dead first",
+          "live_measurement": "⚠️ Live measurement: qualified person, rated meter",
+          "visual": "👁️ Visual / operator check"}
+
+# ------------------------------------------------------------------ state
+DEFAULTS = dict(machine="Ribbon mixer", rated=20.0, l1=15.0, l2=15.0, l3=15.0, use_v=False,
+                v12=400.0, v23=400.0, v31=400.0, symptoms=[], notes="", nameplate=None,
+                photo_findings=None, result=None, explanation=None, ts_state=None, ts_history=[],
+                ts_source="", exp_source="", technician="", check_note="")
+for k, v in DEFAULTS.items():
+    st.session_state.setdefault(k, v)
+ss = st.session_state
+
+
+def reset_session():
+    for k in ("result", "explanation", "ts_state"):
+        ss[k] = None
+    ss.ts_history = []
 
 
 def load_sample(name: str):
     s = SAMPLES[name]
-    st.session_state.machine = s["machine"]
-    st.session_state.rated = s["rated"]
-    st.session_state.l1, st.session_state.l2, st.session_state.l3 = s["l1"], s["l2"], s["l3"]
-    v = s.get("v")
-    st.session_state.use_v = v is not None
-    if v:
-        st.session_state.v12, st.session_state.v23, st.session_state.v31 = v
-    st.session_state.symptoms = s["symptoms"]
-    st.session_state.notes = s["notes"]
+    ss.machine, ss.rated, ss.l1, ss.l2, ss.l3 = s["machine"], s["rated"], s["l1"], s["l2"], s["l3"]
+    ss.use_v = "v" in s
+    if "v" in s:
+        ss.v12, ss.v23, ss.v31 = s["v"]
+    ss.symptoms, ss.notes = s["symptoms"], s["notes"]
+    ss.photo_findings = None
+    reset_session()
 
 
-for key, default in dict(machine="Ribbon mixer", rated=20.0, l1=15.0, l2=15.0, l3=15.0,
-                         use_v=False, v12=400.0, v23=400.0, v31=400.0, symptoms=[], notes="").items():
-    st.session_state.setdefault(key, default)
+def apply_nameplate():
+    npd = ss.nameplate or {}
+    if npd.get("rated_current_A"):
+        ss.rated = float(npd["rated_current_A"])
+    if npd.get("voltage_V") and npd.get("phases") != 1:
+        ss.v12 = ss.v23 = ss.v31 = float(npd["voltage_V"])
+
+
+def answer_check(option: str):
+    nxt = ss.ts_state["next_check"]
+    ss.ts_history = ss.ts_history + [{"check": nxt["question"], "how": nxt["how"],
+                                      "answer": option, "note": ss.check_note.strip()}]
+    ss.check_note = ""
+    ss.ts_state, ss.ts_source = next_step(ss.result, ss.symptoms, ss.notes, ss.ts_history,
+                                          ss.photo_findings, API_KEY, MODEL)
+
+
+def undo_check():
+    ss.ts_history = ss.ts_history[:-1]
+    ss.ts_state, ss.ts_source = next_step(ss.result, ss.symptoms, ss.notes, ss.ts_history,
+                                          ss.photo_findings, API_KEY, MODEL)
+
 
 # ------------------------------------------------------------------ header
 st.title("⚡ Machine Fault Explainer")
-st.caption(
-    "For maintenance technicians: enter a three-phase motor's phase currents and what you "
-    "observed. The app computes the electrical checks in code, then Gemini explains the likely "
-    "causes and the safe order of checks. Suggestions to verify on site, not a final diagnosis."
-)
-if not API_KEY:
-    st.info("No Gemini API key configured: running in offline rule-based mode.")
+st.caption("AI maintenance copilot for three-phase motors: read the nameplate from a photo, find the "
+           "fault one check at a time, and forecast failures from your load logs. "
+           "Suggestions to verify on site, not a final diagnosis.")
+with st.sidebar:
+    st.subheader("Setup")
+    if API_KEY:
+        st.success("Gemini connected")
+    else:
+        st.warning("No Gemini key: offline rule-based mode. Photo features need the key.")
+    st.text_input("Technician name (for work orders)", key="technician")
+    st.divider()
+    st.caption("All electrical numbers are computed in code and unit tested. Gemini explains, plans "
+               "checks and reads photos; it never does the arithmetic.")
 
-tab_diag, tab_log, tab_about = st.tabs(["Diagnose a motor", "Check a load log (CSV)", "How it works"])
+tab_diag, tab_fc, tab_about = st.tabs(["🔧 Diagnose & troubleshoot", "📈 Failure forecast", "ℹ️ How it works"])
 
-# ------------------------------------------------------------------ diagnose
+# ================================================================== DIAGNOSE
 with tab_diag:
     st.write("**Try a sample case:**")
     cols = st.columns(len(SAMPLES))
     for col, name in zip(cols, SAMPLES):
         col.button(name, on_click=load_sample, args=(name,), width="stretch")
 
-    left, right = st.columns([1, 1])
+    with st.expander("📷 Snap the motor nameplate (fills in the rated values)", expanded=False):
+        img = st.file_uploader("Nameplate photo", type=["jpg", "jpeg", "png", "webp"], key="np_img")
+        if img and st.button("Read nameplate"):
+            try:
+                with st.spinner("Reading nameplate..."):
+                    ss.nameplate = read_nameplate(img.getvalue(), img.type, API_KEY, MODEL)
+            except LLMUnavailable as e:
+                st.error(f"Could not read the photo ({e}).")
+        npd = ss.nameplate
+        if npd:
+            if not npd["is_nameplate"]:
+                st.warning("This does not look like a motor nameplate.")
+            show = {k: npd[k] for k in ("manufacturer", "power_kW", "rated_current_A", "voltage_V", "frequency_Hz",
+                                        "rpm", "power_factor", "connection", "insulation_class", "ip_rating")
+                    if npd.get(k) is not None}
+            st.dataframe(pd.DataFrame([show]), hide_index=True)
+            if npd["current_options"]:
+                st.caption("Currents on plate: " + ", ".join(npd["current_options"]))
+            st.caption(f"Confidence: {npd['confidence']}. {npd['notes']}")
+            if npd.get("consistency"):
+                st.caption(f"Cross-check: implied efficiency from kW, V and A = {npd['consistency']}")
+            st.button("Use these values", on_click=apply_nameplate, disabled=not npd.get("rated_current_A"))
+
+    left, right = st.columns(2)
     with left:
         st.selectbox("Machine", MACHINES, key="machine")
         st.number_input("Rated current from nameplate (A)", min_value=0.0, step=0.5, key="rated")
@@ -95,116 +166,186 @@ with tab_diag:
         c2.number_input("L2 (A)", min_value=0.0, step=0.1, key="l2")
         c3.number_input("L3 (A)", min_value=0.0, step=0.1, key="l3")
         st.checkbox("I also measured line voltages", key="use_v")
-        if st.session_state.use_v:
+        if ss.use_v:
             v1, v2, v3 = st.columns(3)
             v1.number_input("V12 (V)", min_value=0.0, step=1.0, key="v12")
             v2.number_input("V23 (V)", min_value=0.0, step=1.0, key="v23")
             v3.number_input("V31 (V)", min_value=0.0, step=1.0, key="v31")
     with right:
         st.multiselect("What did you observe?", SYMPTOMS, key="symptoms")
-        st.text_area("Notes (what changed, when it happens, sounds, smells)", key="notes", height=150)
+        st.text_area("Notes (what changed, when it happens, sounds, smells)", key="notes", height=110)
+        dmg = st.file_uploader("Optional: photo of terminal box, contactor, cable or belt",
+                               type=["jpg", "jpeg", "png", "webp"], key="dmg_img")
+        if dmg and st.button("Inspect photo"):
+            try:
+                with st.spinner("Inspecting photo..."):
+                    ss.photo_findings = inspect_photo(dmg.getvalue(), dmg.type, ss.notes, API_KEY, MODEL)
+            except LLMUnavailable as e:
+                st.error(f"Could not inspect the photo ({e}).")
+        pf = ss.photo_findings
+        if pf:
+            st.markdown(f"**Photo:** {pf['what_it_shows']} _(confidence {pf['confidence']})_")
+            for h in pf["safety_hazards"]:
+                st.markdown(f":red[⚠️ {h}]")
+            for it in pf["visible_issues"]:
+                st.markdown(f"- **{it['issue']}** ({it['severity']}): {it['evidence']}")
 
-    if st.button("Explain this fault", type="primary"):
-        ss = st.session_state
-        reading = MotorReading(
-            ss.machine, ss.rated, ss.l1, ss.l2, ss.l3,
-            ss.v12 if ss.use_v else None, ss.v23 if ss.use_v else None, ss.v31 if ss.use_v else None,
-        )
+    if st.button("Analyse and start troubleshooting", type="primary"):
+        reading = MotorReading(ss.machine, ss.rated, ss.l1, ss.l2, ss.l3,
+                               ss.v12 if ss.use_v else None, ss.v23 if ss.use_v else None,
+                               ss.v31 if ss.use_v else None)
         try:
-            result = analyse(reading)
+            ss.result = analyse(reading)
         except ValueError as e:
             st.error(str(e))
             st.stop()
+        ss.ts_history = []
+        with st.spinner("Gemini is reviewing the evidence..."):
+            ss.explanation, ss.exp_source = explain(ss.result, ss.symptoms, ss.notes, API_KEY, MODEL)
+            ss.ts_state, ss.ts_source = next_step(ss.result, ss.symptoms, ss.notes, [], ss.photo_findings,
+                                                  API_KEY, MODEL)
 
+    result, exp, ts = ss.result, ss.explanation, ss.ts_state
+    if result and exp and ts:
+        st.divider()
         st.subheader("1. Measured checks (computed in code)")
         m1, m2, m3, m4 = st.columns(4)
         m1.metric("Average current", f"{result.avg_current:.1f} A")
         m2.metric("Current unbalance", f"{result.current_unbalance_pct:.1f} %")
         m3.metric("Load vs rated", f"{result.load_ratio * 100:.0f} %")
-        m4.metric("Voltage unbalance",
-                  f"{result.voltage_unbalance_pct:.1f} %" if result.voltage_unbalance_pct is not None else "not measured")
+        m4.metric("Voltage unbalance", "not measured" if result.voltage_unbalance_pct is None
+                  else f"{result.voltage_unbalance_pct:.1f} %")
         for f in result.findings:
-            st.markdown(f":{SEV_COLOR[f.severity]}[**{f.severity.upper()}**] **{f.title}** ({f.code}): {f.detail}")
+            st.markdown(f":{SEV_COLOR[f.severity]}[**{f.severity.upper()}**] **{f.title}**: {f.detail}")
 
-        with st.spinner("Asking Gemini to explain..."):
-            exp, source = explain(result, ss.symptoms, ss.notes, api_key=API_KEY, model=MODEL)
-
-        st.subheader("2. Explanation")
-        label, color = URGENCY_TEXT[exp["urgency"]]
+        st.subheader("2. Assessment")
+        label, color = URGENCY_TEXT[ts["urgency"]]
         st.markdown(f"### :{color}[{label}]")
-        if exp.get("urgency_raised_by_rules"):
-            st.caption("Urgency raised to match the computed findings (safety floor).")
         st.write(exp["summary"])
-        st.caption("Source: Gemini" if source == "gemini" else f"Source: offline rules ({source})")
-
-        st.markdown("**Likely causes**")
-        for c in exp["likely_causes"]:
-            st.markdown(f"- **{c['cause']}** ({c['likelihood']}): {c['why']}  \n"
-                        f"  <small>Evidence: {', '.join(c['evidence'])}</small>", unsafe_allow_html=True)
-
-        st.markdown("**Checks, in order**")
-        for i, s in enumerate(exp["checks"], 1):
-            st.markdown(f"{i}. {SAFETY_ICON.get(s['safety'], '')} {s['step']}")
-        st.caption("🔒 isolate, lock out and prove dead first · ⚠️ live measurement by a qualified person · 👁️ visual")
-
-        if exp["log_next"]:
-            st.markdown("**Record next time:** " + "; ".join(exp["log_next"]))
         if exp["uncertainty"]:
-            st.warning("What could make this wrong: " + exp["uncertainty"])
+            st.caption("What could make this wrong: " + exp["uncertainty"])
 
-# ------------------------------------------------------------------ CSV log
-with tab_log:
-    st.write(
-        "Upload a motor load log like the one kept in a maintenance logbook. Required columns: "
-        "`machine, rated_current, l1, l2, l3`. Every row is checked in code, worst first."
-    )
-    sample_path = os.path.join(os.path.dirname(__file__), "sample_data", "motor_load_log.csv")
-    with open(sample_path, "rb") as fh:
-        st.download_button("Download sample log", fh.read(), "motor_load_log.csv", "text/csv")
-    up = st.file_uploader("Load log CSV", type="csv")
-    use_sample = st.checkbox("Use the sample log instead")
-    if up or use_sample:
-        df = pd.read_csv(up if up else sample_path)
-        df.columns = [c.strip().lower() for c in df.columns]
-        missing = {"machine", "rated_current", "l1", "l2", "l3"} - set(df.columns)
-        if missing:
-            st.error(f"Missing columns: {', '.join(sorted(missing))}")
+        st.subheader("3. Guided troubleshooting")
+        st.caption("Engine: Gemini" if ss.ts_source == "gemini" else f"Engine: {ss.ts_source}")
+        hcol, ccol = st.columns([1, 1])
+        with hcol:
+            st.markdown("**Possible causes (updated after every check)**")
+            chart = pd.DataFrame(ts["hypotheses"])
+            bars = alt.Chart(chart).mark_bar().encode(
+                x=alt.X("probability:Q", title="Probability %", scale=alt.Scale(domain=[0, 100])),
+                y=alt.Y("cause:N", sort="-x", title=None, axis=alt.Axis(labelLimit=260)),
+                tooltip=["cause", "probability"],
+            ).properties(height=40 * len(chart) + 20)
+            st.altair_chart(bars, width="stretch")
+            if ss.ts_history:
+                st.markdown("**Checks done**")
+                for i, h in enumerate(ss.ts_history, 1):
+                    st.markdown(f"{i}. {h['check']} → **{h['answer']}**" + (f" _({h['note']})_" if h["note"] else ""))
+                st.button("↩ Undo last answer", on_click=undo_check)
+        with ccol:
+            nxt = ts["next_check"]
+            if nxt:
+                with st.container(border=True):
+                    st.markdown(f"**Next check ({len(ss.ts_history) + 1}):** {nxt['question']}")
+                    st.write(nxt["how"])
+                    st.caption(SAFETY[nxt["safety"]])
+                    st.text_input("Optional note (reading, what you saw)", key="check_note")
+                    bcols = st.columns(len(nxt["options"]))
+                    for i, (bc, opt) in enumerate(zip(bcols, nxt["options"])):
+                        bc.button(opt, on_click=answer_check, args=(opt,), width="stretch",
+                                  key=f"opt_{len(ss.ts_history)}_{i}")
+            else:
+                with st.container(border=True):
+                    if ts["confirmed"]:
+                        st.success(f"**Root cause found:** {ts['root_cause']}")
+                    else:
+                        st.warning(f"**{ts['root_cause']}**")
+                    if ts["fix"]:
+                        st.markdown("**Corrective action**")
+                        for i, s in enumerate(ts["fix"], 1):
+                            st.markdown(f"{i}. {s}")
+                    if ts["parts"]:
+                        st.markdown("**Parts:** " + ", ".join(ts["parts"]))
+                    pdf = build_work_order(result, ts, ss.ts_history, ss.symptoms, ss.notes, ss.technician)
+                    st.download_button("📄 Download work order (PDF)", pdf,
+                                       f"work_order_{result.reading.machine.replace(' ', '_')}.pdf",
+                                       "application/pdf", type="primary")
+
+# ================================================================== FORECAST
+with tab_fc:
+    st.write("Upload a load log with repeated readings over weeks. Columns: "
+             "`date, machine, rated_current, l1, l2, l3`. For each machine the app fits a robust trend "
+             "(Theil-Sen) to load and unbalance and predicts when it will cross the limits.")
+    sample_hist = os.path.join(HERE, "sample_data", "motor_history_10_weeks.csv")
+    c1, c2 = st.columns([1, 1])
+    up = c1.file_uploader("Load history CSV", type="csv", key="hist")
+    use_sample = c2.checkbox("Use the 10-week sample log (illustrative data)", value=True)
+    with open(sample_hist, "rb") as fh:
+        c2.download_button("Download sample log", fh.read(), "motor_history_10_weeks.csv", "text/csv")
+    src = up if up else (sample_hist if use_sample else None)
+    if src is not None:
+        try:
+            raw = pd.read_csv(src)
+            fc = forecast(raw)
+            health = prepare(raw)
+        except ValueError as e:
+            st.error(str(e))
+            st.stop()
+        if fc.empty:
+            st.warning("No usable readings found.")
         else:
-            rows = []
-            for _, row in df.iterrows():
-                try:
-                    res = analyse(MotorReading(str(row.machine), float(row.rated_current),
-                                               float(row.l1), float(row.l2), float(row.l3)))
-                    rows.append({
-                        "machine": row.machine,
-                        "severity": res.overall_severity,
-                        "unbalance_%": round(res.current_unbalance_pct, 1),
-                        "load_%": round(res.load_ratio * 100),
-                        "findings": "; ".join(f.title for f in res.findings),
-                    })
-                except (ValueError, TypeError) as e:
-                    rows.append({"machine": row.get("machine"), "severity": "invalid", "findings": str(e)})
-            out = pd.DataFrame(rows)
-            rank = {"critical": 0, "warning": 1, "invalid": 2, "info": 3, "ok": 4}
-            out = out.sort_values("severity", key=lambda s: s.map(rank))
-            st.dataframe(out, width="stretch", hide_index=True)
-            st.caption("Pick a flagged row and enter it in the Diagnose tab for a full AI explanation.")
+            urgent = fc[fc["status"].isin(["Already past limit", "Act this fortnight"])]
+            k1, k2, k3 = st.columns(3)
+            k1.metric("Machines tracked", len(fc))
+            k2.metric("Need action within 14 days", len(urgent))
+            k3.metric("Readings analysed", int(fc["readings"].sum()))
+            show_cols = ["machine", "status", "days_to_limit", "predicted_date", "reason", "confidence",
+                         "load_now_%", "load_trend_per_week", "unbalance_now_%", "unbalance_trend_per_week"]
+            st.dataframe(fc[[c for c in show_cols if c in fc.columns]], hide_index=True, width="stretch")
 
-# ------------------------------------------------------------------ about
+            metric = st.radio("Chart", ["load_pct", "unbalance_pct"], horizontal=True,
+                              format_func=lambda m: "Load % of rated" if m == "load_pct" else "Current unbalance %")
+            machines = st.multiselect("Machines", list(fc["machine"]), default=list(fc["machine"][:3]))
+            data = health[health["machine"].isin(machines)]
+            lines = alt.Chart(data).mark_line(point=True).encode(
+                x=alt.X("date:T", title=None), y=alt.Y(f"{metric}:Q", title=metric.replace("_pct", " %")),
+                color="machine:N", tooltip=["machine", "date", alt.Tooltip(f"{metric}:Q", format=".1f")])
+            rules = alt.Chart(pd.DataFrame({"y": [lim for lim, _ in LIMITS[metric]]})).mark_rule(
+                strokeDash=[6, 4], color="red").encode(y="y:Q")
+            st.altair_chart(lines + rules, width="stretch")
+
+            if st.button("🧠 Write a maintenance plan with Gemini"):
+                try:
+                    with st.spinner("Planning..."):
+                        brief = planner_brief(fc, API_KEY, MODEL)
+                    st.markdown(f"**{brief['headline']}**")
+                    for a in brief["actions"]:
+                        st.markdown(f"- **{a['machine']}** ({a['when']}): {a['what']}")
+                    if brief["watch"]:
+                        st.markdown("Keep watching: " + "; ".join(brief["watch"]))
+                except LLMUnavailable as e:
+                    st.info(f"Gemini not available ({e}). The table above is the plan.")
+
+# ================================================================== ABOUT
 with tab_about:
     st.markdown("""
-**Why split the work between code and AI?** Language models are good at explaining and
-weak at arithmetic. So every number (current unbalance by the NEMA MG1 method, load
-ratio, voltage unbalance, single-phasing) is computed in `analysis.py` and covered by
-unit tests. Gemini only receives those findings plus your symptoms and notes, and must
-cite which finding supports each cause.
+### How the work is split between code and AI
+| Job | Done by |
+|---|---|
+| Current unbalance (NEMA MG1), load ratio, voltage unbalance, single phasing | Python, unit tested |
+| Trend fitting and days-to-limit forecast (Theil-Sen, robust to bad readings) | Python, unit tested |
+| Reading the nameplate photo, spotting visible damage in photos | Gemini vision |
+| Choosing the next best check and re-ranking causes after each answer | Gemini (offline rule engine as backup) |
+| Explaining, planning and writing the work order text | Gemini |
 
-**Safety floor.** If the computed findings say a motor is critical, the app will not let
-the AI downgrade the urgency.
+### Guard rails
+- **Safety floor:** the AI can raise urgency but never set it below what the measured numbers demand.
+- **Nameplate cross-check:** kW, V and A read from the photo are checked against each other
+  (P = 1.732 x V x I x pf x efficiency); a mismatch marks the reading low confidence.
+- **No repeated checks, step limit of 8,** and an honest "most likely, not confirmed" if no check confirms a cause.
+- **Offline mode:** every feature except photos still works without the API.
 
-**Offline fallback.** If the API is unavailable, a rule-based explainer still gives an answer.
-
-**Thresholds used:** current unbalance >5% watch, >10% investigate, >20% severe;
-load >100% of rated warning, >115% critical; voltage unbalance >1% notable, >2% high;
-a phase under 10% of the others' average is treated as single phasing.
+### Thresholds
+Current unbalance >5% watch, >10% investigate, >20% severe. Load >100% of rated warning, >115% critical.
+Voltage unbalance >1% notable, >2% high. A phase under 10% of the others' average is single phasing.
 """)

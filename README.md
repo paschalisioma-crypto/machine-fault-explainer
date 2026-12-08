@@ -1,9 +1,9 @@
 # ⚡ Machine Fault Explainer
 
-An AI assistant for factory maintenance technicians. You enter a three-phase motor's
-phase currents (and, optionally, line voltages) plus what you saw, heard or smelled.
-The app computes the electrical checks in code, then Google Gemini explains the
-likely causes, how urgent it is, and the safe order of checks.
+**An AI maintenance copilot for three-phase motors.** Point your phone at the motor
+nameplate, enter the clamp-meter readings, and the app walks you to the root cause one
+safe check at a time, then writes the work order. Feed it weeks of load logs and it
+tells you which machine will fail next, and roughly when.
 
 **Live demo:** _add Streamlit link here_
 **Video walkthrough:** _add YouTube link here_
@@ -12,65 +12,102 @@ Built solo by Paschal Okoh for **AI OpenBuild 2026** (Devpost).
 
 ---
 
-## Who it is for and why
+## The problem
 
 I did my industrial training in the maintenance department of a food factory's dry
-seasoning section (mixers, cube presses, wrappers, sachet packers). Technicians there
-log motor currents per phase against the nameplate rating, but a sheet of numbers
-does not tell a junior technician *what is wrong* or *what to check first*. Faults
-like a lost phase or a slipping belt are often found late, after a motor burns out
-or a batch is lost.
+seasoning section (ribbon and ploughshare mixers, cube presses, wrappers, sachet
+packers). Technicians log motor currents per phase against the nameplate rating, but:
 
-Machine Fault Explainer turns one reading plus a few observations into:
+- a sheet of numbers does not tell a junior technician **what is wrong or what to check first**
+- nameplates are dusty, faded and on hot machines; rated values get guessed
+- logs are filed, not analysed, so a motor drifting toward failure is noticed only when it trips or burns
 
-- the measured checks (current unbalance, load vs rated, voltage unbalance, single phasing)
-- an urgency verdict (run normally / monitor / plan a repair / stop now)
-- 2 to 4 ranked likely causes, each citing the evidence it is based on
-- ordered checks marked 🔒 isolate first, ⚠️ live measurement, or 👁️ visual
-- what to record next time, and what could make the answer wrong
+## What it does
 
-It also checks a whole **motor load log (CSV)** at once and sorts machines worst first.
+### 1. 📷 Snap the nameplate (Gemini vision)
+Upload a photo of the motor nameplate. Gemini reads kW, rated current, voltage, RPM,
+frequency, power factor and connection, handles dual ratings (230/400 V, delta/star),
+and fills in the form. The app then **cross-checks the numbers against each other**
+(P = 1.732 x V x I x pf x efficiency): if the implied efficiency is impossible, a digit
+was probably misread and the reading is marked low confidence.
+
+You can also upload a photo of a terminal box, contactor, cable or belt; Gemini lists
+visible damage and safety hazards and that evidence feeds the diagnosis.
+
+### 2. 🔧 Guided troubleshooting loop
+From the phase currents the app computes current unbalance (NEMA MG1), load vs rated,
+voltage unbalance and single phasing **in code**. Then Gemini runs a diagnostic loop:
+
+1. ranks 2 to 5 possible causes with probabilities, citing the evidence
+2. picks the **next best check** (fast, safe, and good at separating the top causes),
+   marked 🔒 isolate first, ⚠️ live measurement, or 👁️ visual
+3. the technician taps what they found ("One fuse blown", "Looks OK", "Could not check")
+4. Gemini re-ranks the causes and picks the next check, until one is confirmed
+
+At the end it produces a **work order PDF**: readings, findings, every check and answer,
+root cause, corrective action, parts, and a sign-off block (lockout confirmed,
+currents re-measured after repair).
+
+### 3. 📈 Failure forecast from load logs
+Upload a CSV of repeated readings (`date, machine, rated_current, l1, l2, l3`). For each
+machine the app fits a **robust Theil-Sen trend** to load % and unbalance % (the median
+of all pairwise slopes, so one mistyped reading cannot trigger a false alarm) and
+predicts the days until each limit is crossed. Machines are sorted into *Already past
+limit / Act this fortnight / Schedule maintenance / Watch / OK*, with a chart and a
+confidence level from the fit. Gemini then turns the table into a short plan for the
+maintenance supervisor.
 
 ## How the AI is used
 
-| Part | Done by | Why |
+| Job | Done by | Why |
 |---|---|---|
-| Current unbalance (NEMA MG1 method), load ratio, voltage unbalance, single phasing | Python (`analysis.py`), unit tested | Numbers must be exact; LLMs are unreliable at arithmetic |
-| Combining findings + symptoms + free-text notes into ranked causes and checks | Gemini (`gemini-2.5-flash`, JSON mode, temperature 0.2) | This is reasoning over messy evidence, which is what LLMs are good at |
-| Safety floor: AI urgency can never be lower than the computed severity | Python (`validate_explanation`) | A model must not tell someone to keep running a single-phasing motor |
-| Offline answer when the API is down or no key is set | Rule-based fallback | The tool should never leave a technician with nothing |
+| Unbalance, load ratio, single phasing, voltage unbalance | Python (`analysis.py`), tested | Numbers must be exact; LLMs are unreliable at arithmetic |
+| Trend fitting, days-to-limit forecast | Python (`forecast.py`), tested | Same reason; also reproducible |
+| Reading nameplates, spotting visible damage | Gemini vision (`vision.py`) | Messy real-world photos |
+| Choosing the next check and re-ranking causes after each answer | Gemini (`troubleshoot.py`) | Reasoning over mixed evidence and the technician's answers |
+| Summaries, maintenance plan, work order text | Gemini | Plain-language communication |
 
-**Example input:** Cube press, rated 10 A, L1 14.8 A, L2 15.1 A, L3 0.2 A; symptoms
-"humming but not starting"; note "hums loudly after restart, body very hot".
+Model: `gemini-2.5-flash` in JSON mode (temperature 0 to 0.2). Every reply is
+validated before it reaches the screen.
 
-**Computed in code:** SINGLE_PHASING (critical) on L3, OVERLOAD (151% of rated).
+## Guard rails (the part I care most about)
 
-**AI output (shape):** urgency `stop_now`; top cause "blown fuse or open phase upstream"
-citing SINGLE_PHASING and the humming symptom; first check "isolate, lock out and
-prove dead, then check the three fuses and contactor contacts".
+- **Safety floor:** if the measured numbers say a motor is critical, the AI can never
+  lower the urgency.
+- **Lockout first:** any check inside a panel or on the motor must say to isolate,
+  lock out and prove dead, unless it is a live measurement for a qualified person.
+- **No loops:** a check can't be repeated; after 8 steps the app stops and reports the
+  most likely cause as *not confirmed* instead of pretending.
+- **Plausibility filter on vision:** impossible values (for example 99,999 RPM) are
+  discarded; kW, V and A must agree with each other.
+- **Offline mode:** if Gemini is down or no key is set, a rule-based engine runs the same
+  troubleshooting protocol, so the tool never leaves a technician with nothing.
+  (Photo features need the API.)
 
 ## Testing
 
-- `pytest` runs 24 unit tests: every threshold in the analysis engine, bad input
-  rejection, the safety floor, em dash cleaning, malformed model output, and the
-  fallback path (no key, invalid key).
-- `evals/run_eval.py` runs six labelled fault cases through Gemini and checks valid
-  JSON, urgency at or above the safety floor, the expected cause in the top two,
-  evidence cited for every cause, and a safe first check. Results: `evals/results.md`.
+- `pytest`: **39 unit tests** covering every threshold, the Theil-Sen forecast (including
+  an outlier test), days-to-limit maths, the troubleshooting loop (confirm, re-rank,
+  end unconfirmed, step limit, no repeats, safety floor), nameplate cross-checks, photo
+  output validation, and PDF generation with unusual characters.
+- `evals/run_eval.py`: six labelled fault cases run through Gemini, checking valid JSON,
+  urgency at or above the safety floor, the expected cause in the top two, evidence
+  cited, and a safe first check. Results go to `evals/results.md`.
 
 ## Limitations and failure cases
 
-- **Not a diagnosis.** It suggests what to verify. A qualified person must confirm on site.
-- **Single readings only.** It does not see trends over time; a slowly rising current is missed
-  unless you compare logs yourself.
-- **Clamp meter errors pass straight through.** If a reading is mistyped (for example 1.5 A
-  instead of 15 A), the app will report single phasing. It cannot tell a typo from a fault.
-- **Motor types.** Thresholds assume three-phase induction motors with a 1.15 service factor.
-  VFD-driven motors and single-phase motors are out of scope.
-- **Light load is ambiguous.** Very low current can mean a broken belt or simply an empty
-  machine; the app flags it as info and relies on the symptoms to decide.
-- The sample log values are illustrative, built in the same format as a real logbook
-  (rated vs actual current per phase); they are not real plant measurements.
+- **Not a diagnosis.** It suggests what to verify; a qualified person confirms on site.
+- **Typos look like faults.** One reading of 1.5 A instead of 15 A is reported as single
+  phasing in the Diagnose tab. (The forecast tab is robust to a single bad reading, but
+  the live diagnosis cannot tell a typo from a lost phase.)
+- **Forecasts assume a steady trend.** Sudden failures (a bearing seizing overnight) give
+  no warning in current data. Fewer than 4 readings, or a weak fit, are labelled as such.
+- **Nameplate photos:** glare, paint and worn stamping lower accuracy; the app shows
+  confidence and asks you to confirm before using the values.
+- **Scope:** three-phase induction motors with a 1.15 service factor. VFD-driven and
+  single-phase motors are out of scope.
+- **Data:** the sample logs are illustrative, made in the same format as a real plant
+  logbook; they are not real plant measurements.
 
 ## Run it yourself
 
@@ -82,23 +119,37 @@ pytest -q
 GEMINI_API_KEY=... python evals/run_eval.py
 ```
 
-Get a free Gemini key at [aistudio.google.com](https://aistudio.google.com/apikey).
-Without a key the app runs in offline rule-based mode.
+Free Gemini key: [aistudio.google.com/apikey](https://aistudio.google.com/apikey).
 
 ## Deploy (Streamlit Community Cloud, free)
 
 1. Sign in at [share.streamlit.io](https://share.streamlit.io) with GitHub.
-2. Create app → this repo → branch `main` → file `app.py`.
-3. Advanced settings → Secrets → paste `GEMINI_API_KEY = "..."` → Deploy.
+2. Create app, pick this repo, branch `main`, file `app.py`.
+3. Advanced settings, Secrets: `GEMINI_API_KEY = "..."`, then Deploy.
+
+## Project structure
+
+```
+app.py            Streamlit UI (3 tabs)
+analysis.py       electrical checks per reading
+forecast.py       Theil-Sen trends, days to limit, AI planner brief
+troubleshoot.py   guided loop: Gemini engine + offline rule engine
+vision.py         nameplate reader + photo inspection, with validation
+explainer.py      first assessment of a reading
+workorder.py      PDF work order
+llm.py            Gemini JSON wrapper
+tests/            39 unit tests
+evals/            Gemini evaluation on labelled cases
+```
 
 ## Stack and credits
 
-- Python, [Streamlit](https://streamlit.io), pandas
-- [Google Gemini API](https://ai.google.dev) via the `google-genai` SDK
-- Unbalance method: NEMA MG1 (max deviation from average / average)
+- Python, Streamlit, pandas, Altair, fpdf2
+- Google Gemini API via `google-genai`
+- Unbalance method: NEMA MG1. Trend method: Theil-Sen estimator.
 - **AI assistance disclosure:** I used Claude (Anthropic) as a coding assistant to write
-  and test this code during the event. The problem, the machines, fault cases and
-  thresholds come from my own maintenance training; I reviewed and tested the output.
+  and test this code during the event. The problem, the machines, the fault cases and the
+  safety rules come from my own maintenance training; I reviewed and tested the output.
 
 ## Team
 

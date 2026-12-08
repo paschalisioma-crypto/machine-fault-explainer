@@ -26,7 +26,7 @@ def good_model_output(urgency="monitor"):
                            "evidence": ["SINGLE_PHASING"], "why": "L3 near zero."}],
         "checks": [{"step": "Lock out and check fuses", "safety": "isolated"}],
         "log_next": ["L1, L2, L3"],
-        "uncertainty": "Clamp meter could be misplaced — recheck.",
+        "uncertainty": "Clamp meter could be misplaced \u2014 recheck.",
     }
 
 
@@ -54,7 +54,7 @@ def test_ai_may_raise_urgency_above_floor():
 def test_em_dashes_removed_from_model_text():
     r = analyse(CRITICAL_READING)
     out = validate_explanation(good_model_output("stop_now"), r)
-    assert "—" not in out["uncertainty"]
+    assert "\u2014" not in out["uncertainty"]
 
 
 @pytest.mark.parametrize("bad", [{}, {"summary": "x"}, [], {"summary": "", "likely_causes": [{"cause": "x"}]}])
