@@ -7,3 +7,10 @@ enableCORS = true
 [browser]
 gatherUsageStats = false
 
+
+[theme]
+base = "light"
+primaryColor = "#B8650A"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#EEF2F7"
+textColor = "#14213D"

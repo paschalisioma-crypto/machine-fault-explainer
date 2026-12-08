@@ -65,6 +65,27 @@ def days_to_cross(trend: Trend, x_last: float, limit: float) -> Optional[float]:
     return d if d <= HORIZON_DAYS else None
 
 
+def projection(health: pd.DataFrame, machine: str, metric: str, max_days: int = 60) -> pd.DataFrame:
+    """Dashed forecast line for the chart: from the fitted value at the last reading to the
+    first limit it crosses. Empty if it crosses none within max_days (keeps the chart readable)."""
+    g = health[health["machine"] == machine].sort_values("date")
+    if len(g) < MIN_POINTS:
+        return pd.DataFrame(columns=["date", "machine", metric])
+    x = [(d - g["date"].iloc[0]).days for d in g["date"]]
+    if x[-1] <= x[0]:
+        return pd.DataFrame(columns=["date", "machine", metric])
+    t = fit(x, list(g[metric]))
+    if t.slope_per_day <= 0:
+        return pd.DataFrame(columns=["date", "machine", metric])
+    crossings = [d for lim, _ in LIMITS[metric] if (d := days_to_cross(t, x[-1], lim))]
+    if not crossings or min(crossings) > max_days:
+        return pd.DataFrame(columns=["date", "machine", metric])
+    ahead = min(crossings)
+    last = g["date"].iloc[-1]
+    return pd.DataFrame({"date": [last, last + pd.Timedelta(days=ahead)], "machine": [machine, machine],
+                         metric: [t.fitted_last, t.fitted_last + t.slope_per_day * ahead]})
+
+
 MAX_ROWS = 20000
 
 

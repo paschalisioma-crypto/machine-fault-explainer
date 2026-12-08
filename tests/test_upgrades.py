@@ -181,3 +181,15 @@ def test_forecast_rejects_oversized_logs():
                        "l1": 5, "l2": 5, "l3": 5})
     with pytest.raises(ValueError, match="limit"):
         forecast(df)
+
+
+def test_projection_ends_at_limit_and_matches_table():
+    import pandas as pd
+    from forecast import forecast, prepare, projection
+    df = pd.read_csv("sample_data/motor_history_10_weeks.csv")
+    fc, h = forecast(df), prepare(df)
+    p = projection(h, "Shenyin mixer", "unbalance_pct")
+    assert len(p) == 2 and abs(p["unbalance_pct"].iloc[-1] - 10.0) < 1e-6
+    days = (p["date"].iloc[-1] - p["date"].iloc[0]).total_seconds() / 86400
+    assert round(days) == fc.set_index("machine").loc["Shenyin mixer", "days_to_limit"]
+    assert projection(h, "Pakona", "unbalance_pct").empty  # flat: nothing drawn

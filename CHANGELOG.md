@@ -2,6 +2,18 @@
 
 Versions follow [Semantic Versioning](https://semver.org): MAJOR.MINOR.PATCH.
 
+## 1.5.0 (2026-12-08)
+Changes from an outside review of the demo.
+- Forecast chart: dashed projection from each machine's fitted trend to the first red limit it reaches,
+  so the "days to limit" in the table can be read straight off the chart. Y axis starts at 0.
+- Forecast table: readable column names (no more "confid"), plus a worked example of the days-to-limit sum.
+- Cause bars renamed "Relative likelihood %", with a note and a How it works section on how they are made.
+- Voltage unbalance card only appears when voltages were measured (no empty "n/a" card).
+- "What could make this wrong" is now a callout box inside the assessment.
+- Symptom pills show their full text.
+- Low-confidence nameplate readings show as a warning, not a small caption.
+- Navy and amber theme.
+
 ## 1.4.4 (2026-12-08)
 - UI: cause chart labels no longer overlap when only two causes remain; voltage
   unbalance shows "n/a" instead of a cut-off "not measured".

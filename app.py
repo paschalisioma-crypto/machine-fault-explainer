@@ -10,7 +10,7 @@ import streamlit as st
 
 from analysis import MotorReading, analyse
 from explainer import MACHINES, SYMPTOMS, explain
-from forecast import LIMITS, forecast, planner_brief, prepare
+from forecast import LIMITS, forecast, planner_brief, prepare, projection
 from llm import LLMUnavailable, RateLimiter, active_model, metrics, sanitize
 from version import __version__
 from troubleshoot import next_step
@@ -18,6 +18,12 @@ from vision import inspect_photo, read_nameplate
 from workorder import build_work_order
 
 st.set_page_config(page_title="Machine Fault Explainer", page_icon="⚡", layout="wide")
+# Show symptom pills in full instead of cutting them off ("...g / hot motor body").
+st.html("""<style>
+.stMultiSelect [data-baseweb="tag"] {max-width: none !important; height: auto !important;}
+.stMultiSelect [data-baseweb="tag"] span {max-width: none !important; overflow: visible !important;
+  text-overflow: clip !important; white-space: normal !important;}
+</style>""")
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -177,7 +183,10 @@ with tab_diag:
             st.dataframe(pd.DataFrame([show]), hide_index=True)
             if npd["current_options"]:
                 st.caption("Currents on plate: " + ", ".join(npd["current_options"]))
-            st.caption(f"Confidence: {npd['confidence']}. {npd['notes']}")
+            if npd["confidence"] == "low":
+                st.warning(f"**Low confidence: check this plate by eye.** {npd['notes']}")
+            else:
+                st.caption(f"Confidence: {npd['confidence']}. {npd['notes']}")
             if npd.get("consistency"):
                 st.caption(f"Cross-check: implied efficiency from kW, V and A = {npd['consistency']}")
             st.button("Use these values", on_click=apply_nameplate, disabled=not npd.get("rated_current_A"))
@@ -240,12 +249,13 @@ with tab_diag:
     if result and exp and ts:
         st.divider()
         st.subheader("1. Measured checks (computed in code)")
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Average current", f"{result.avg_current:.1f} A")
-        m2.metric("Current unbalance", f"{result.current_unbalance_pct:.1f} %")
-        m3.metric("Load vs rated", f"{result.load_ratio * 100:.0f} %")
-        m4.metric("Voltage unbalance", "n/a" if result.voltage_unbalance_pct is None
-                  else f"{result.voltage_unbalance_pct:.1f} %")
+        has_v = result.voltage_unbalance_pct is not None
+        mcols = st.columns(4 if has_v else 3)  # no empty "n/a" card when voltages were not measured
+        mcols[0].metric("Average current", f"{result.avg_current:.1f} A")
+        mcols[1].metric("Current unbalance", f"{result.current_unbalance_pct:.1f} %")
+        mcols[2].metric("Load vs rated", f"{result.load_ratio * 100:.0f} %")
+        if has_v:
+            mcols[3].metric("Voltage unbalance", f"{result.voltage_unbalance_pct:.1f} %")
         for f in result.findings:
             st.markdown(f":{SEV_COLOR[f.severity]}[**{f.severity.upper()}**] **{f.title}**: {f.detail}")
 
@@ -254,7 +264,7 @@ with tab_diag:
         st.markdown(f"### :{color}[{label}]")
         st.write(exp["summary"])
         if exp["uncertainty"]:
-            st.caption("What could make this wrong: " + exp["uncertainty"])
+            st.info("**What could make this wrong:** " + exp["uncertainty"], icon="⚠️")
 
         st.subheader("3. Guided troubleshooting")
         if ss.get("ts_pending"):
@@ -267,9 +277,11 @@ with tab_diag:
         hcol, ccol = st.columns([1, 1])
         with hcol:
             st.markdown("**Possible causes (updated after every check)**")
+            st.caption("Relative likelihood: the AI's weights, rescaled in code to total 100. "
+                       "It ranks causes; it is not a measured probability.")
             chart = pd.DataFrame(ts["hypotheses"])
             bars = alt.Chart(chart).mark_bar().encode(
-                x=alt.X("probability:Q", title="Probability %", scale=alt.Scale(domain=[0, 100])),
+                x=alt.X("probability:Q", title="Relative likelihood %", scale=alt.Scale(domain=[0, 100])),
                 y=alt.Y("cause:N", sort="-x", title=None,
                         axis=alt.Axis(labelLimit=230, labelFontSize=12, labelPadding=6)),
                 tooltip=["cause", "probability"],
@@ -350,18 +362,38 @@ with tab_fc:
             k3.metric("Readings analysed", int(fc["readings"].sum()))
             show_cols = ["machine", "status", "days_to_limit", "predicted_date", "reason", "confidence",
                          "load_now_%", "load_trend_per_week", "unbalance_now_%", "unbalance_trend_per_week"]
-            st.dataframe(fc[[c for c in show_cols if c in fc.columns]], hide_index=True, width="stretch")
+            st.dataframe(fc[[c for c in show_cols if c in fc.columns]], hide_index=True, width="stretch",
+                         column_config={
+                             "machine": "Machine", "status": "Status", "days_to_limit": "Days to limit",
+                             "predicted_date": "Predicted date", "reason": st.column_config.TextColumn("Reason", width="large"),
+                             "confidence": st.column_config.TextColumn("Confidence", width="small"),
+                             "load_now_%": "Load now %", "load_trend_per_week": "Load trend %/week",
+                             "unbalance_now_%": "Unbalance now %", "unbalance_trend_per_week": "Unbalance trend %/week"})
+            st.caption("Days to limit = (limit minus today's fitted value) / trend per day. Example: Shenyin mixer's fitted unbalance "
+                       "is 8.9% and rising 0.85% a week, so (10 - 8.9) / (0.85 / 7) = about 9 days to reach 10%.")
 
             metric = st.radio("Chart", ["load_pct", "unbalance_pct"], horizontal=True,
                               format_func=lambda m: "Load % of rated" if m == "load_pct" else "Current unbalance %")
             machines = st.multiselect("Machines", list(fc["machine"]), default=list(fc["machine"][:3]))
             data = health[health["machine"].isin(machines)]
+            y_title = "Load % of rated" if metric == "load_pct" else "Current unbalance %"
+            y_enc = alt.Y(f"{metric}:Q", title=y_title, scale=alt.Scale(domainMin=0))
             lines = alt.Chart(data).mark_line(point=True).encode(
-                x=alt.X("date:T", title=None), y=alt.Y(f"{metric}:Q", title=metric.replace("_pct", " %")),
+                x=alt.X("date:T", title=None), y=y_enc,
                 color="machine:N", tooltip=["machine", "date", alt.Tooltip(f"{metric}:Q", format=".1f")])
+            proj = pd.concat([projection(health, m, metric) for m in machines] or [pd.DataFrame()],
+                             ignore_index=True)
+            layers = lines
+            if not proj.empty:
+                layers = layers + alt.Chart(proj).mark_line(strokeDash=[4, 4], opacity=0.8).encode(
+                    x="date:T", y=y_enc, color="machine:N",
+                    tooltip=["machine", alt.Tooltip("date:T", title="forecast date"),
+                             alt.Tooltip(f"{metric}:Q", format=".1f", title="forecast %")])
             rules = alt.Chart(pd.DataFrame({"y": [lim for lim, _ in LIMITS[metric]]})).mark_rule(
                 strokeDash=[6, 4], color="red").encode(y="y:Q")
-            st.altair_chart(lines + rules, width="stretch")
+            st.altair_chart(layers + rules, width="stretch")
+            st.caption("Solid: measured readings. Dashed: the fitted trend projected to the first red limit it reaches "
+                       "within 60 days.")
 
             if st.button("🧠 Write a maintenance plan with Gemini"):
                 try:
@@ -392,6 +424,10 @@ with tab_about:
 - **Nameplate cross-check:** kW, V and A read from the photo are checked against each other
   (P = 1.732 x V x I x pf x efficiency); a mismatch marks the reading low confidence.
 - **No repeated checks, step limit of 8,** and an honest "most likely, not confirmed" if no check confirms a cause.
+- **What the likelihood bars mean:** after every answer Gemini gives each candidate cause a weight with the
+  evidence for it. Python then drops invalid values, rescales the weights to total 100 and sorts them. So the
+  bars rank causes against each other; they are not measured probabilities. In offline mode the weights come
+  from the rule base (for example, single phasing removes the overload causes).
 - **Offline mode:** every feature except photos still works without the API.
 
 ### Thresholds
