@@ -52,6 +52,37 @@ RANGES = {
 }
 
 
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+MAX_SIDE_PX = 1600
+
+
+def prepare_image(image: bytes, mime: str) -> tuple[bytes, str]:
+    """Reject huge uploads and shrink big photos before sending them.
+
+    Phone photos are often 4 to 12 MB. A nameplate is readable at 1600 px, and a
+    smaller image is faster, cheaper and less likely to time out.
+    """
+    if len(image) > MAX_UPLOAD_BYTES:
+        raise LLMUnavailable("photo is larger than 10 MB, please use a smaller one")
+    try:
+        from io import BytesIO
+
+        from PIL import Image, ImageOps
+
+        img = Image.open(BytesIO(image))
+        img = ImageOps.exif_transpose(img)  # respect phone rotation
+        if max(img.size) <= MAX_SIDE_PX and len(image) < 1_500_000:
+            return image, mime
+        img.thumbnail((MAX_SIDE_PX, MAX_SIDE_PX))
+        out = BytesIO()
+        img.convert("RGB").save(out, format="JPEG", quality=88)
+        return out.getvalue(), "image/jpeg"
+    except LLMUnavailable:
+        raise
+    except Exception as exc:
+        raise LLMUnavailable("could not open that file as an image") from exc
+
+
 def _num(v):
     try:
         return float(v)
@@ -113,15 +144,19 @@ def validate_inspection(data: dict) -> dict:
     }
 
 
-def read_nameplate(image: bytes, mime: str, api_key: Optional[str] = None, model: Optional[str] = None) -> dict:
-    data = gemini_json(NAMEPLATE_PROMPT, [(image, mime), "Read this nameplate."], api_key, model, 0.0)
+def read_nameplate(image: bytes, mime: str, api_key: Optional[str] = None, model: Optional[str] = None,
+                   limiter=None) -> dict:
+    image, mime = prepare_image(image, mime)
+    data = gemini_json(NAMEPLATE_PROMPT, [(image, mime), "Read this nameplate."], api_key, model, 0.0,
+                       limiter=limiter)
     return validate_nameplate(data)
 
 
 def inspect_photo(image: bytes, mime: str, context: str = "", api_key: Optional[str] = None,
-                  model: Optional[str] = None) -> dict:
+                  model: Optional[str] = None, limiter=None) -> dict:
+    image, mime = prepare_image(image, mime)
     data = gemini_json(INSPECT_PROMPT, [(image, mime), f"Context from the technician: {context or 'none'}"],
-                       api_key, model, 0.2)
+                       api_key, model, 0.2, limiter=limiter)
     return validate_inspection(data)
 
 

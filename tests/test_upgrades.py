@@ -154,3 +154,30 @@ def test_single_phasing_overload_not_treated_as_mechanical():
     s = offline_step(PRESS, [], [])
     causes = " ".join(h["cause"].lower() for h in s["hypotheses"])
     assert "jam" not in causes and "contactor" in causes
+
+
+# ---------------------------------------------------------------- input limits
+def test_big_photos_are_downscaled_and_huge_ones_rejected():
+    from io import BytesIO
+
+    from PIL import Image
+
+    from llm import LLMUnavailable
+    from vision import MAX_SIDE_PX, prepare_image
+
+    buf = BytesIO()
+    Image.new("RGB", (4000, 3000), "white").save(buf, format="PNG")
+    out, mime = prepare_image(buf.getvalue(), "image/png")
+    assert mime == "image/jpeg" and max(Image.open(BytesIO(out)).size) == MAX_SIDE_PX
+    with pytest.raises(LLMUnavailable, match="10 MB"):
+        prepare_image(b"0" * (11 * 1024 * 1024), "image/jpeg")
+    with pytest.raises(LLMUnavailable, match="image"):
+        prepare_image(b"not an image", "image/jpeg")
+
+
+def test_forecast_rejects_oversized_logs():
+    from forecast import MAX_ROWS
+    df = pd.DataFrame({"date": ["2026-01-01"] * (MAX_ROWS + 1), "machine": "M", "rated_current": 10,
+                       "l1": 5, "l2": 5, "l3": 5})
+    with pytest.raises(ValueError, match="limit"):
+        forecast(df)

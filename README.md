@@ -84,12 +84,42 @@ validated before it reaches the screen.
   troubleshooting protocol, so the tool never leaves a technician with nothing.
   (Photo features need the API.)
 
+## Built to survive real use
+
+The first live test failed: Google had retired the model name the app used, and the
+next model answered "503, high demand". The app fell back to offline mode as designed,
+but it showed me the AI layer needed proper engineering. `llm.py` now has:
+
+| Problem | What the app does |
+|---|---|
+| Model names get retired (404) | Tries a list of current Flash models, remembers the first that answers |
+| Gemini overloaded (503) or quota hit (429) | **Retries with exponential backoff and jitter** (about 1 s, 2 s), then moves to the next model |
+| A request hangs | **45 s timeout** on every HTTP request |
+| Gemini keeps failing | **Circuit breaker**: after 3 failed calls, skip Gemini for 60 s and answer offline at once instead of making the technician wait |
+| Streamlit reruns, undo, double clicks | **Response cache** (1 h TTL, keyed by a hash of the prompt and images): the same question is never paid for twice, so calls are **idempotent** |
+| One user burning the free quota | **Rate limit**: token bucket per browser session (40 AI calls per 10 min, configurable) |
+| 12 MB phone photos | Rejected over 10 MB; anything larger than 1600 px is **downscaled** before upload (faster, cheaper, fewer timeouts) |
+| Huge CSV logs | 5 MB / 20,000 row limit with a clear message; forecasts **cached** by file content |
+| "Is it working?" | **Logging** of every AI call (model, attempt, latency, error) and a **System health** panel: model in use, calls, cache hits, avg and p95 latency, breaker state, remaining budget |
+| Turning features off in an emergency | **Feature flags** in Streamlit secrets: `ENABLE_VISION = "0"`, `MFE_DISABLE_AI = "1"`, `AI_CALLS_PER_10_MIN` |
+| A change breaking the demo | **CI**: GitHub Actions runs all unit tests and a headless end-to-end smoke test on every push; dependencies are **pinned** |
+| Running it outside Streamlit Cloud | **Dockerfile** (non-root user, health check on `/_stcore/health`) |
+
+Things from the usual "production checklist" I deliberately did **not** add: Kubernetes,
+load balancers, sharding, message queues, sagas, multi-region. This is a single-user tool
+with no database and one external API; those would add moving parts without fixing a
+real failure. If it grew into a plant-wide system (shared logs, many technicians), the
+next steps would be a database with backups for the logs and a queue for photo jobs.
+
 ## Testing
 
-- `pytest`: **43 unit tests** covering every threshold, the Theil-Sen forecast (including
+- `pytest`: **54 unit tests** covering every threshold, the Theil-Sen forecast (including
   an outlier test), days-to-limit maths, the troubleshooting loop (confirm, re-rank,
   end unconfirmed, step limit, no repeats, safety floor), nameplate cross-checks, photo
-  output validation, and PDF generation with unusual characters.
+  output validation, PDF generation with unusual characters, and the reliability layer
+  (model fallback, backoff, circuit breaker, cache, rate limit, feature flags, input limits).
+- `tests/smoke_app.py`: runs the whole app headless: sample case, two troubleshooting
+  answers, root cause, work order button, forecast tab. CI runs both on every push.
 - `evals/run_eval.py`: six labelled fault cases run through Gemini, checking valid JSON,
   urgency at or above the safety floor, the expected cause in the top two, evidence
   cited, and a safe first check. Results go to `evals/results.md`.
@@ -112,7 +142,7 @@ validated before it reaches the screen.
 ## Run it yourself
 
 ```bash
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 cp .streamlit/secrets.toml.example .streamlit/secrets.toml   # add your Gemini key
 streamlit run app.py
 pytest -q
@@ -137,8 +167,10 @@ troubleshoot.py   guided loop: Gemini engine + offline rule engine
 vision.py         nameplate reader + photo inspection, with validation
 explainer.py      first assessment of a reading
 workorder.py      PDF work order
-llm.py            Gemini JSON wrapper
-tests/            43 unit tests
+llm.py            Gemini wrapper: fallback, retries, breaker, cache, rate limit, metrics
+tests/            54 unit tests + headless smoke test
+.github/workflows CI: tests on every push
+Dockerfile        container with health check
 evals/            Gemini evaluation on labelled cases
 ```
 

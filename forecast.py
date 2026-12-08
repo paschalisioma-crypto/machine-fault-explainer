@@ -65,7 +65,12 @@ def days_to_cross(trend: Trend, x_last: float, limit: float) -> Optional[float]:
     return d if d <= HORIZON_DAYS else None
 
 
+MAX_ROWS = 20000
+
+
 def prepare(df: pd.DataFrame) -> pd.DataFrame:
+    if len(df) > MAX_ROWS:
+        raise ValueError(f"Log has {len(df)} rows; the limit is {MAX_ROWS}. Split it by month.")
     df = df.copy()
     df.columns = [c.strip().lower() for c in df.columns]
     missing = {"date", "machine", "rated_current", "l1", "l2", "l3"} - set(df.columns)
@@ -142,10 +147,10 @@ No em dashes. Return ONLY JSON:
 {"headline": str, "actions": [{"machine": str, "when": str, "what": str}], "watch": [str]}"""
 
 
-def planner_brief(fc: pd.DataFrame, api_key=None, model=None) -> dict:
+def planner_brief(fc: pd.DataFrame, api_key=None, model=None, limiter=None) -> dict:
     from llm import clean_text, gemini_json
     table = fc.astype(str).to_dict(orient="records")
-    data = gemini_json(PLANNER_PROMPT, [str(table)], api_key, model, 0.2)
+    data = gemini_json(PLANNER_PROMPT, [str(table)], api_key, model, 0.2, limiter=limiter)
     return {
         "headline": clean_text(data.get("headline")),
         "actions": [{k: clean_text(a.get(k)) for k in ("machine", "when", "what")}

@@ -277,11 +277,11 @@ def build_context(result: AnalysisResult, symptoms: list[str], notes: str,
 
 def next_step(result: AnalysisResult, symptoms: list[str], notes: str, history: list,
               photo_findings: Optional[dict] = None, api_key: Optional[str] = None,
-              model: Optional[str] = None) -> tuple[dict, str]:
+              model: Optional[str] = None, limiter=None) -> tuple[dict, str]:
     """Return (state, source). history: [{"check", "how", "answer", "note"}]."""
     try:
         raw = gemini_json(SYSTEM, [build_context(result, symptoms, notes, photo_findings, history)],
-                          api_key, model, 0.2)
+                          api_key, model, 0.2, limiter=limiter)
         return normalise(raw, result, history), "gemini"
     except (LLMUnavailable, ValueError) as exc:
         return normalise(offline_step(result, symptoms, history), result, history), f"offline ({exc})"

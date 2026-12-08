@@ -217,12 +217,13 @@ def fallback_explanation(result: AnalysisResult, symptoms: list[str], notes: str
 # ---------------------------------------------------------------- Gemini
 
 def explain(result: AnalysisResult, symptoms: list[str], notes: str,
-            api_key: Optional[str] = None, model: Optional[str] = None) -> tuple[dict, str]:
+            api_key: Optional[str] = None, model: Optional[str] = None, limiter=None) -> tuple[dict, str]:
     """Return (explanation, source) where source is 'gemini' or 'fallback: reason'."""
     from llm import LLMUnavailable, gemini_json
 
     try:
-        data = gemini_json(SYSTEM_PROMPT, [build_user_prompt(result, symptoms, notes)], api_key, model, 0.2)
+        data = gemini_json(SYSTEM_PROMPT, [build_user_prompt(result, symptoms, notes)], api_key, model, 0.2,
+                           limiter=limiter)
         return validate_explanation(data, result), "gemini"
     except (LLMUnavailable, ValueError) as exc:  # no key, network, quota, bad JSON, validation
         return fallback_explanation(result, symptoms, notes), f"fallback: {exc}"

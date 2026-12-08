@@ -1,11 +1,16 @@
 import os
 import sys
+import time
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import llm  # noqa: E402
+
+RETIRED = "404 NOT_FOUND. This model is no longer available to new users"
+BUSY = "503 UNAVAILABLE. This model is currently experiencing high demand"
+BADKEY = "400 INVALID_ARGUMENT. API key not valid. API_KEY_INVALID"
 
 
 class FakeModels:
@@ -14,11 +19,11 @@ class FakeModels:
 
     def generate_content(self, model, contents, config):
         self.calls.append(model)
-        outcome = self.behaviour.get(model, "404")
-        if outcome == "404":
-            raise RuntimeError("404 NOT_FOUND. This model is no longer available to new users")
-        if outcome == "badkey":
-            raise RuntimeError("400 INVALID_ARGUMENT. API key not valid. API_KEY_INVALID")
+        outcome = self.behaviour.get(model, RETIRED)
+        if callable(outcome):
+            outcome = outcome()
+        if outcome in (RETIRED, BUSY, BADKEY):
+            raise RuntimeError(outcome)
         return type("R", (), {"text": outcome})()
 
 
@@ -26,43 +31,119 @@ class FakeModels:
 def fake(monkeypatch):
     from google import genai
 
-    holder = {}
-
     def make(behaviour):
         models = FakeModels(behaviour)
-        monkeypatch.setattr(genai, "Client", lambda api_key: type("C", (), {"models": models})())
-        monkeypatch.setattr(llm, "_working_model", None)
+        monkeypatch.setattr(genai, "Client", lambda api_key, **kw: type("C", (), {"models": models})())
         monkeypatch.delenv("GEMINI_MODEL", raising=False)
-        holder["models"] = models
+        monkeypatch.delenv("MFE_DISABLE_AI", raising=False)
+        monkeypatch.setattr(llm, "RETRY_DELAY", 0)
+        llm.reset_state()
         return models
 
-    return make
+    yield make
+    llm.reset_state()
 
 
 def test_skips_retired_models_and_remembers_working_one(fake):
     models = fake({"gemini-3.6-flash": '{"ok": 1}'})
-    assert llm.gemini_json("sys", ["hi"], api_key="k") == {"ok": 1}
+    assert llm.gemini_json("sys", ["a"], api_key="k") == {"ok": 1}
     assert models.calls[-1] == "gemini-3.6-flash"
     assert llm.active_model() == "gemini-3.6-flash"
     models.calls.clear()
-    llm.gemini_json("sys", ["hi"], api_key="k")
-    assert models.calls == ["gemini-3.6-flash"]  # goes straight to the remembered model
+    llm.gemini_json("sys", ["different prompt"], api_key="k")
+    assert models.calls == ["gemini-3.6-flash"]  # straight to the remembered model
 
 
-def test_bad_key_stops_immediately_with_short_message(fake):
-    models = fake({m: "badkey" for m in llm.CANDIDATE_MODELS})
+def test_bad_key_stops_immediately(fake):
+    models = fake({m: BADKEY for m in llm.CANDIDATE_MODELS})
     with pytest.raises(llm.LLMUnavailable, match="API key not valid"):
-        llm.gemini_json("sys", ["hi"], api_key="k")
+        llm.gemini_json("sys", ["a"], api_key="k")
     assert len(models.calls) == 1
 
 
 def test_all_models_retired(fake):
     fake({})
-    with pytest.raises(llm.LLMUnavailable, match="NOT_FOUND"):
-        llm.gemini_json("sys", ["hi"], api_key="k")
+    with pytest.raises(llm.LLMUnavailable, match="no available Gemini model"):
+        llm.gemini_json("sys", ["a"], api_key="k")
 
 
 def test_non_json_reply(fake):
     fake({"gemini-flash-latest": "not json"})
     with pytest.raises(llm.LLMUnavailable, match="JSON"):
-        llm.gemini_json("sys", ["hi"], api_key="k")
+        llm.gemini_json("sys", ["a"], api_key="k")
+
+
+def test_busy_model_retried_with_backoff_then_recovers(fake):
+    replies = iter([BUSY, BUSY, '{"ok": 3}'])
+    models = fake({"gemini-flash-latest": lambda: next(replies)})
+    assert llm.gemini_json("sys", ["a"], api_key="k") == {"ok": 3}
+    assert models.calls == ["gemini-flash-latest"] * 3
+
+
+def test_busy_model_after_retries_falls_to_next(fake):
+    models = fake({"gemini-flash-latest": BUSY, "gemini-3.7-flash": '{"ok": 2}'})
+    assert llm.gemini_json("sys", ["a"], api_key="k") == {"ok": 2}
+    assert models.calls.count("gemini-flash-latest") == llm.MAX_ATTEMPTS_PER_MODEL
+    assert llm.active_model() == "gemini-3.7-flash"
+
+
+def test_backoff_grows_exponentially(monkeypatch):
+    monkeypatch.setattr(llm, "RETRY_DELAY", 1.0)
+    monkeypatch.setattr(llm.random, "uniform", lambda a, b: 1.0)
+    assert [llm.backoff_delay(i) for i in range(3)] == [1.0, 2.0, 4.0]
+
+
+def test_cache_makes_repeat_calls_idempotent(fake):
+    models = fake({"gemini-flash-latest": '{"ok": 1}'})
+    a = llm.gemini_json("sys", ["same"], api_key="k")
+    a["ok"] = 999  # caller mutation must not poison the cache
+    b = llm.gemini_json("sys", ["same"], api_key="k")
+    assert b == {"ok": 1}
+    assert len(models.calls) == 1
+    assert llm.metrics()["cache_hits"] == 1
+
+
+def test_circuit_breaker_opens_then_skips_calls(fake):
+    models = fake({})  # every model retired -> every call fails
+    for _ in range(llm.BREAKER_THRESHOLD):
+        with pytest.raises(llm.LLMUnavailable):
+            llm.gemini_json("sys", [str(time.time())], api_key="k")
+    n = len(models.calls)
+    with pytest.raises(llm.LLMUnavailable, match="circuit breaker"):
+        llm.gemini_json("sys", ["new"], api_key="k")
+    assert len(models.calls) == n  # no network call while open
+    assert llm.metrics()["breaker_open"]
+
+
+def test_breaker_resets_after_success(fake):
+    fake({"gemini-flash-latest": '{"ok": 1}'})
+    llm._breaker["failures"] = llm.BREAKER_THRESHOLD - 1
+    llm.gemini_json("sys", ["a"], api_key="k")
+    assert llm._breaker["failures"] == 0
+
+
+def test_rate_limiter_blocks_and_refills(fake, monkeypatch):
+    fake({"gemini-flash-latest": '{"ok": 1}'})
+    lim = llm.RateLimiter(capacity=2, per_seconds=60)
+    llm.gemini_json("sys", ["1"], api_key="k", limiter=lim)
+    llm.gemini_json("sys", ["2"], api_key="k", limiter=lim)
+    with pytest.raises(llm.LLMUnavailable, match="rate limit"):
+        llm.gemini_json("sys", ["3"], api_key="k", limiter=lim)
+    # cached answers do not consume the budget
+    assert llm.gemini_json("sys", ["1"], api_key="k", limiter=lim) == {"ok": 1}
+    lim.updated -= 60  # one minute passes
+    assert lim.allow()
+
+
+def test_feature_flag_disables_ai(fake, monkeypatch):
+    fake({"gemini-flash-latest": '{"ok": 1}'})
+    monkeypatch.setenv("MFE_DISABLE_AI", "1")
+    with pytest.raises(llm.LLMUnavailable, match="feature flag"):
+        llm.gemini_json("sys", ["a"], api_key="k")
+
+
+def test_metrics_report_latency(fake):
+    fake({"gemini-flash-latest": '{"ok": 1}'})
+    llm.gemini_json("sys", ["a"], api_key="k")
+    m = llm.metrics()
+    assert m["ok"] == 1 and m["avg_latency_ms"] is not None and m["model"] == "gemini-flash-latest"

@@ -11,7 +11,7 @@ import streamlit as st
 from analysis import MotorReading, analyse
 from explainer import MACHINES, SYMPTOMS, explain
 from forecast import LIMITS, forecast, planner_brief, prepare
-from llm import LLMUnavailable, active_model
+from llm import LLMUnavailable, RateLimiter, active_model, metrics
 from troubleshoot import next_step
 from vision import inspect_photo, read_nameplate
 from workorder import build_work_order
@@ -29,6 +29,10 @@ def get_secret(name: str):
 
 API_KEY = get_secret("GEMINI_API_KEY")
 MODEL = get_secret("GEMINI_MODEL")
+# Feature flags: turn features off from Streamlit secrets without a code change.
+ENABLE_VISION = str(get_secret("ENABLE_VISION") or "1") != "0"
+AI_CALLS_PER_10_MIN = int(get_secret("AI_CALLS_PER_10_MIN") or 40)
+MAX_CSV_BYTES = 5 * 1024 * 1024
 
 SAMPLES = {
     "Press losing a phase": dict(machine="Cube press", rated=10.0, l1=14.8, l2=15.1, l3=0.2,
@@ -67,6 +71,8 @@ DEFAULTS = dict(machine="Ribbon mixer", rated=20.0, l1=15.0, l2=15.0, l3=15.0, u
 for k, v in DEFAULTS.items():
     st.session_state.setdefault(k, v)
 ss = st.session_state
+if "limiter" not in ss:  # one token bucket per browser session
+    ss.limiter = RateLimiter(capacity=AI_CALLS_PER_10_MIN, per_seconds=600)
 
 
 def reset_session():
@@ -100,13 +106,13 @@ def answer_check(option: str):
                                       "answer": option, "note": ss.check_note.strip()}]
     ss.check_note = ""
     ss.ts_state, ss.ts_source = next_step(ss.result, ss.symptoms, ss.notes, ss.ts_history,
-                                          ss.photo_findings, API_KEY, MODEL)
+                                          ss.photo_findings, API_KEY, MODEL, limiter=ss.limiter)
 
 
 def undo_check():
     ss.ts_history = ss.ts_history[:-1]
     ss.ts_state, ss.ts_source = next_step(ss.result, ss.symptoms, ss.notes, ss.ts_history,
-                                          ss.photo_findings, API_KEY, MODEL)
+                                          ss.photo_findings, API_KEY, MODEL, limiter=ss.limiter)
 
 
 # ------------------------------------------------------------------ header
@@ -124,6 +130,18 @@ with st.sidebar:
     st.divider()
     st.caption("All electrical numbers are computed in code and unit tested. Gemini explains, plans "
                "checks and reads photos; it never does the arithmetic.")
+    with st.expander("System health"):
+        m = metrics()
+        st.markdown(
+            f"- Model: `{m['model'] or 'not chosen yet'}`\n"
+            f"- AI calls: {m['calls']} ({m['ok']} ok, {m['failed']} failed)\n"
+            f"- Cache hits: {m['cache_hits']}\n"
+            f"- Latency avg / p95: {m['avg_latency_ms'] or '-'} / {m['p95_latency_ms'] or '-'} ms\n"
+            f"- Circuit breaker: {'OPEN (offline mode for a minute)' if m['breaker_open'] else 'closed'}\n"
+            f"- Your AI budget left: {int(ss.limiter.tokens)} of {AI_CALLS_PER_10_MIN} per 10 min"
+        )
+        if m["last_error"]:
+            st.caption(f"Last AI error: {m['last_error']}")
 
 tab_diag, tab_fc, tab_about = st.tabs(["🔧 Diagnose & troubleshoot", "📈 Failure forecast", "ℹ️ How it works"])
 
@@ -135,11 +153,14 @@ with tab_diag:
         col.button(name, on_click=load_sample, args=(name,), width="stretch")
 
     with st.expander("📷 Snap the motor nameplate (fills in the rated values)", expanded=False):
-        img = st.file_uploader("Nameplate photo", type=["jpg", "jpeg", "png", "webp"], key="np_img")
+        if not ENABLE_VISION:
+            st.info("Photo features are switched off on this deployment.")
+        img = st.file_uploader("Nameplate photo", type=["jpg", "jpeg", "png", "webp"], key="np_img",
+                               disabled=not ENABLE_VISION)
         if img and st.button("Read nameplate"):
             try:
                 with st.spinner("Reading nameplate..."):
-                    ss.nameplate = read_nameplate(img.getvalue(), img.type, API_KEY, MODEL)
+                    ss.nameplate = read_nameplate(img.getvalue(), img.type, API_KEY, MODEL, limiter=ss.limiter)
             except LLMUnavailable as e:
                 st.error(f"Could not read the photo ({e}).")
         npd = ss.nameplate
@@ -175,11 +196,11 @@ with tab_diag:
         st.multiselect("What did you observe?", SYMPTOMS, key="symptoms")
         st.text_area("Notes (what changed, when it happens, sounds, smells)", key="notes", height=110)
         dmg = st.file_uploader("Optional: photo of terminal box, contactor, cable or belt",
-                               type=["jpg", "jpeg", "png", "webp"], key="dmg_img")
+                               type=["jpg", "jpeg", "png", "webp"], key="dmg_img", disabled=not ENABLE_VISION)
         if dmg and st.button("Inspect photo"):
             try:
                 with st.spinner("Inspecting photo..."):
-                    ss.photo_findings = inspect_photo(dmg.getvalue(), dmg.type, ss.notes, API_KEY, MODEL)
+                    ss.photo_findings = inspect_photo(dmg.getvalue(), dmg.type, ss.notes, API_KEY, MODEL, limiter=ss.limiter)
             except LLMUnavailable as e:
                 st.error(f"Could not inspect the photo ({e}).")
         pf = ss.photo_findings
@@ -201,9 +222,9 @@ with tab_diag:
             st.stop()
         ss.ts_history = []
         with st.spinner("Gemini is reviewing the evidence..."):
-            ss.explanation, ss.exp_source = explain(ss.result, ss.symptoms, ss.notes, API_KEY, MODEL)
+            ss.explanation, ss.exp_source = explain(ss.result, ss.symptoms, ss.notes, API_KEY, MODEL, limiter=ss.limiter)
             ss.ts_state, ss.ts_source = next_step(ss.result, ss.symptoms, ss.notes, [], ss.photo_findings,
-                                                  API_KEY, MODEL)
+                                                  API_KEY, MODEL, limiter=ss.limiter)
 
     result, exp, ts = ss.result, ss.explanation, ss.ts_state
     if result and exp and ts:
@@ -272,6 +293,15 @@ with tab_diag:
                                        "application/pdf", type="primary")
 
 # ================================================================== FORECAST
+@st.cache_data(show_spinner=False, max_entries=20)
+def run_forecast(raw_bytes: bytes):
+    """Cached by file content: reruns and tab switches do not refit the trends."""
+    import io
+    raw = pd.read_csv(io.BytesIO(raw_bytes))
+    return forecast(raw), prepare(raw)
+
+
+
 with tab_fc:
     st.write("Upload a load log with repeated readings over weeks. Columns: "
              "`date, machine, rated_current, l1, l2, l3`. For each machine the app fits a robust trend "
@@ -283,11 +313,13 @@ with tab_fc:
     with open(sample_hist, "rb") as fh:
         c2.download_button("Download sample log", fh.read(), "motor_history_10_weeks.csv", "text/csv")
     src = up if up else (sample_hist if use_sample else None)
+    if up is not None and up.size > MAX_CSV_BYTES:
+        st.error("That file is larger than 5 MB. Split the log by month and upload one part at a time.")
+        src = None
     if src is not None:
         try:
-            raw = pd.read_csv(src)
-            fc = forecast(raw)
-            health = prepare(raw)
+            raw_bytes = up.getvalue() if up else open(sample_hist, "rb").read()
+            fc, health = run_forecast(raw_bytes)
         except ValueError as e:
             st.error(str(e))
             st.stop()
@@ -317,7 +349,7 @@ with tab_fc:
             if st.button("🧠 Write a maintenance plan with Gemini"):
                 try:
                     with st.spinner("Planning..."):
-                        brief = planner_brief(fc, API_KEY, MODEL)
+                        brief = planner_brief(fc, API_KEY, MODEL, limiter=ss.limiter)
                     st.markdown(f"**{brief['headline']}**")
                     for a in brief["actions"]:
                         st.markdown(f"- **{a['machine']}** ({a['when']}): {a['what']}")
