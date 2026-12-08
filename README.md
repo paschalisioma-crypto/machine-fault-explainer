@@ -113,7 +113,7 @@ next steps would be a database with backups for the logs and a queue for photo j
 
 ## Testing
 
-- `pytest`: **54 unit tests** covering every threshold, the Theil-Sen forecast (including
+- `pytest`: **58 unit tests** covering every threshold, the Theil-Sen forecast (including
   an outlier test), days-to-limit maths, the troubleshooting loop (confirm, re-rank,
   end unconfirmed, step limit, no repeats, safety floor), nameplate cross-checks, photo
   output validation, PDF generation with unusual characters, and the reliability layer
@@ -168,7 +168,7 @@ vision.py         nameplate reader + photo inspection, with validation
 explainer.py      first assessment of a reading
 workorder.py      PDF work order
 llm.py            Gemini wrapper: fallback, retries, breaker, cache, rate limit, metrics
-tests/            54 unit tests + headless smoke test
+tests/            58 unit tests + headless smoke test
 .github/workflows CI: tests on every push
 Dockerfile        container with health check
 evals/            Gemini evaluation on labelled cases

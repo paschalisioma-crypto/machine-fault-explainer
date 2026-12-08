@@ -1,0 +1,23 @@
+name: uptime
+
+# Alerting: GitHub emails the repo owner when a scheduled run fails.
+# Also keeps the free Streamlit app warm, so judges hit fewer cold starts.
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Live app responds
+        run: |
+          for i in 1 2 3; do
+            code=$(curl -s -o /dev/null -w "%{http_code}" -L --max-time 30 https://machine-fault-explainer.streamlit.app/)
+            echo "attempt $i: HTTP $code"
+            if [ "$code" = "200" ]; then exit 0; fi
+            sleep 20
+          done
+          echo "Live app is not answering" && exit 1

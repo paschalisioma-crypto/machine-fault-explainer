@@ -11,7 +11,8 @@ import streamlit as st
 from analysis import MotorReading, analyse
 from explainer import MACHINES, SYMPTOMS, explain
 from forecast import LIMITS, forecast, planner_brief, prepare
-from llm import LLMUnavailable, RateLimiter, active_model, metrics
+from llm import LLMUnavailable, RateLimiter, active_model, metrics, sanitize
+from version import __version__
 from troubleshoot import next_step
 from vision import inspect_photo, read_nameplate
 from workorder import build_work_order
@@ -130,6 +131,7 @@ with st.sidebar:
     st.divider()
     st.caption("All electrical numbers are computed in code and unit tested. Gemini explains, plans "
                "checks and reads photos; it never does the arithmetic.")
+    st.caption(f"Version {__version__}")
     with st.expander("System health"):
         m = metrics()
         st.markdown(
@@ -138,7 +140,10 @@ with st.sidebar:
             f"- Cache hits: {m['cache_hits']}\n"
             f"- Latency avg / p95: {m['avg_latency_ms'] or '-'} / {m['p95_latency_ms'] or '-'} ms\n"
             f"- Circuit breaker: {'OPEN (offline mode for a minute)' if m['breaker_open'] else 'closed'}\n"
-            f"- Your AI budget left: {int(ss.limiter.tokens)} of {AI_CALLS_PER_10_MIN} per 10 min"
+            f"- Your AI budget left: {int(ss.limiter.tokens)} of {AI_CALLS_PER_10_MIN} per 10 min\n"
+            f"- SLO: {int(m['slo_target'] * 100)}% of AI requests answered by Gemini. "
+            f"Now: {'-' if m['success_rate'] is None else str(round(m['success_rate'] * 100)) + '%'}"
+            f"{'' if m['error_budget_left'] is None else ', error budget left: ' + str(m['error_budget_left']) + ' failures'}"
         )
         if m["last_error"]:
             st.caption(f"Last AI error: {m['last_error']}")
@@ -261,7 +266,7 @@ with tab_diag:
             if ss.ts_history:
                 st.markdown("**Checks done**")
                 for i, h in enumerate(ss.ts_history, 1):
-                    st.markdown(f"{i}. {h['check']} → **{h['answer']}**" + (f" _({h['note']})_" if h["note"] else ""))
+                    st.markdown(f"{i}. {h['check']} → **{h['answer']}**" + (f" _({sanitize(h['note'])})_" if h["note"] else ""))
                 st.button("↩ Undo last answer", on_click=undo_check)
         with ccol:
             nxt = ts["next_check"]

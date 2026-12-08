@@ -1,0 +1,28 @@
+# Changelog
+
+Versions follow [Semantic Versioning](https://semver.org): MAJOR.MINOR.PATCH.
+
+## 1.4.0 (2026-12-08)
+- Security: prompt-injection guard on every Gemini call; AI text and technician notes are
+  sanitised before display (no HTML, links or images); XSRF protection on.
+- Observability: trace id on every AI request log line, success-rate SLI against a 95% SLO
+  with an error budget in the System health panel.
+- Uptime check workflow that alerts by email if the live app stops answering.
+- Version shown in the app; this changelog; incident postmortem.
+
+## 1.3.1 (2026-12-08)
+- Fix: exact version pins broke the cloud install (dependency hell, see POSTMORTEM.md).
+  Switched to tested lower bounds.
+
+## 1.3.0 (2026-12-08)
+- Reliability layer: model fallback, retries with exponential backoff and jitter, timeouts,
+  circuit breaker, response cache, per-session rate limit, image downscaling, input limits,
+  feature flags, health panel, CI on every push, Dockerfile.
+
+## 1.2.0 (2026-12-08)
+- Nameplate reading and damage inspection with Gemini vision.
+- Guided troubleshooting loop with live cause ranking and work order PDF.
+- Failure forecast from load logs (Theil-Sen trends, days to limit).
+
+## 1.0.0 (2026-12-08)
+- First release: electrical checks in code, Gemini explanation, offline fallback.
