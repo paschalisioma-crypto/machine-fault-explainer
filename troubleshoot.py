@@ -15,7 +15,7 @@ from llm import LLMUnavailable, clean_text, gemini_json
 MAX_STEPS = 8
 URGENCY = ["run_normally", "monitor", "plan_repair", "stop_now"]
 FLOOR = {"ok": "run_normally", "info": "monitor", "warning": "plan_repair", "critical": "stop_now"}
-DEFAULT_OPTIONS = ["Fault found here", "Looks OK", "Could not check"]
+DEFAULT_OPTIONS = ["Fault found", "Looks OK", "Can't check"]
 
 SYSTEM = """You are guiding a factory maintenance technician through fault finding on a
 three-phase induction motor and the machine it drives, one check at a time.
@@ -31,8 +31,8 @@ Each turn:
    safe it is. Never repeat a check already in HISTORY.
 3. Any check inside a panel, terminal box or on the motor must say to isolate, lock out and
    prove dead first, unless it is a live measurement for a qualified person with a meter.
-4. Give 2 to 4 short answer options the technician can tap (for example "All 3 fuses OK",
-   "One fuse blown", "Could not check").
+4. Give 2 to 4 short answer options the technician can tap, at most 3 words each (for example
+   "All fuses OK", "One fuse blown", "Can't check").
 5. Set "resolved": true only when an answer in HISTORY directly confirms a cause. Then give
    "root_cause", ordered "fix" steps, likely "parts", and set "next_check" to null.
 6. Plain English, no em dashes. These are suggestions to verify, not a final verdict.
@@ -225,7 +225,7 @@ def offline_step(result: AnalysisResult, symptoms: list[str], history: list) -> 
         if not entry:
             continue
         ans = h["answer"].lower()
-        if ans.startswith("could not"):
+        if ans.startswith(("could not", "can't", "cannot")):
             weights[entry[0]] *= 0.5
         elif ans.startswith(("fault found", "yes, fault")) or any(w in ans for w in POSITIVE_WORDS):
             confirmed = entry
@@ -248,7 +248,7 @@ def offline_step(result: AnalysisResult, symptoms: list[str], history: list) -> 
         if remaining:
             e = remaining[0]
             state["next_check"] = {"question": e[2], "how": e[3], "safety": e[4],
-                                   "options": ["Fault found here", "Looks OK", "Could not check"]}
+                                   "options": DEFAULT_OPTIONS}
     return state
 
 

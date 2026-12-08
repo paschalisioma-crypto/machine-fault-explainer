@@ -11,7 +11,7 @@ import streamlit as st
 from analysis import MotorReading, analyse
 from explainer import MACHINES, SYMPTOMS, explain
 from forecast import LIMITS, forecast, planner_brief, prepare
-from llm import LLMUnavailable
+from llm import LLMUnavailable, active_model
 from troubleshoot import next_step
 from vision import inspect_photo, read_nameplate
 from workorder import build_work_order
@@ -226,7 +226,7 @@ with tab_diag:
             st.caption("What could make this wrong: " + exp["uncertainty"])
 
         st.subheader("3. Guided troubleshooting")
-        st.caption("Engine: Gemini" if ss.ts_source == "gemini" else f"Engine: {ss.ts_source}")
+        st.caption(f"Engine: Gemini ({active_model()})" if ss.ts_source == "gemini" else f"Engine: {ss.ts_source}")
         hcol, ccol = st.columns([1, 1])
         with hcol:
             st.markdown("**Possible causes (updated after every check)**")

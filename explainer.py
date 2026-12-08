@@ -13,7 +13,6 @@ from typing import Optional
 
 from analysis import AnalysisResult
 
-DEFAULT_MODEL = "gemini-2.5-flash"
 
 SYMPTOMS = [
     "Overheating / hot motor body",
@@ -220,24 +219,10 @@ def fallback_explanation(result: AnalysisResult, symptoms: list[str], notes: str
 def explain(result: AnalysisResult, symptoms: list[str], notes: str,
             api_key: Optional[str] = None, model: Optional[str] = None) -> tuple[dict, str]:
     """Return (explanation, source) where source is 'gemini' or 'fallback: reason'."""
-    api_key = api_key or os.environ.get("GEMINI_API_KEY")
-    if not api_key:
-        return fallback_explanation(result, symptoms, notes), "fallback: no API key set"
-    try:
-        from google import genai
-        from google.genai import types
+    from llm import LLMUnavailable, gemini_json
 
-        client = genai.Client(api_key=api_key)
-        resp = client.models.generate_content(
-            model=model or os.environ.get("GEMINI_MODEL", DEFAULT_MODEL),
-            contents=build_user_prompt(result, symptoms, notes),
-            config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_PROMPT,
-                response_mime_type="application/json",
-                temperature=0.2,
-            ),
-        )
-        data = json.loads(resp.text)
+    try:
+        data = gemini_json(SYSTEM_PROMPT, [build_user_prompt(result, symptoms, notes)], api_key, model, 0.2)
         return validate_explanation(data, result), "gemini"
-    except Exception as exc:  # network, quota, bad JSON, validation
-        return fallback_explanation(result, symptoms, notes), f"fallback: {type(exc).__name__}"
+    except (LLMUnavailable, ValueError) as exc:  # no key, network, quota, bad JSON, validation
+        return fallback_explanation(result, symptoms, notes), f"fallback: {exc}"

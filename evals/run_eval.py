@@ -22,7 +22,8 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from analysis import MotorReading, analyse  # noqa: E402
-from explainer import SYSTEM_PROMPT, DEFAULT_MODEL, build_user_prompt, validate_explanation  # noqa: E402
+from explainer import SYSTEM_PROMPT, build_user_prompt, validate_explanation  # noqa: E402
+from llm import active_model, gemini_json  # noqa: E402
 
 CASES = [
     ("Single phasing on press", MotorReading("Cube press", 10, 14.8, 15.1, 0.2),
@@ -47,22 +48,13 @@ def main():
     key = os.environ.get("GEMINI_API_KEY")
     if not key:
         sys.exit("Set GEMINI_API_KEY first.")
-    from google import genai
-    from google.genai import types
-
-    client = genai.Client(api_key=key)
-    model = os.environ.get("GEMINI_MODEL", DEFAULT_MODEL)
     rows, passed = [], 0
     for name, reading, symptoms, notes, expected in CASES:
         result = analyse(reading)
         checks = {"valid": False, "floor": False, "cause": False, "evidence": False, "lockout": False}
         detail = ""
         try:
-            resp = client.models.generate_content(
-                model=model, contents=build_user_prompt(result, symptoms, notes),
-                config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT,
-                                                   response_mime_type="application/json", temperature=0.2))
-            raw = json.loads(resp.text)
+            raw = gemini_json(SYSTEM_PROMPT, [build_user_prompt(result, symptoms, notes)], key, None, 0.2)
             out = validate_explanation(dict(raw), result)
             checks["valid"] = True
             checks["floor"] = raw.get("urgency") in ORDER and ORDER.index(raw["urgency"]) >= ORDER.index(FLOOR[result.overall_severity])
@@ -80,7 +72,7 @@ def main():
         rows.append((name, checks, detail, ok))
         time.sleep(1)
 
-    lines = [f"# Eval results ({model})", "", f"**{passed}/{len(CASES)} cases passed all checks.**", "",
+    lines = [f"# Eval results ({active_model()})", "", f"**{passed}/{len(CASES)} cases passed all checks.**", "",
              "| Case | Valid JSON | Urgency >= floor | Expected cause in top 2 | Evidence cited | Safe first check | Top cause |",
              "|---|---|---|---|---|---|---|"]
     for name, c, detail, ok in rows:

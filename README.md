@@ -67,7 +67,7 @@ maintenance supervisor.
 | Choosing the next check and re-ranking causes after each answer | Gemini (`troubleshoot.py`) | Reasoning over mixed evidence and the technician's answers |
 | Summaries, maintenance plan, work order text | Gemini | Plain-language communication |
 
-Model: `gemini-2.5-flash` in JSON mode (temperature 0 to 0.2). Every reply is
+Model: the newest available Gemini Flash model (the app tries `gemini-flash-latest`, then 3.7, 3.6, 3.5 Flash, and remembers the first that answers, because Google retires model names often). JSON mode, temperature 0 to 0.2. Every reply is
 validated before it reaches the screen.
 
 ## Guard rails (the part I care most about)
@@ -86,7 +86,7 @@ validated before it reaches the screen.
 
 ## Testing
 
-- `pytest`: **39 unit tests** covering every threshold, the Theil-Sen forecast (including
+- `pytest`: **43 unit tests** covering every threshold, the Theil-Sen forecast (including
   an outlier test), days-to-limit maths, the troubleshooting loop (confirm, re-rank,
   end unconfirmed, step limit, no repeats, safety floor), nameplate cross-checks, photo
   output validation, and PDF generation with unusual characters.
@@ -138,7 +138,7 @@ vision.py         nameplate reader + photo inspection, with validation
 explainer.py      first assessment of a reading
 workorder.py      PDF work order
 llm.py            Gemini JSON wrapper
-tests/            39 unit tests
+tests/            43 unit tests
 evals/            Gemini evaluation on labelled cases
 ```
 
