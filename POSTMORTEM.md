@@ -23,8 +23,14 @@ because the offline engine and the safety floor took over as designed.
 | 12:40 | Fix 2: retries with exponential backoff and jitter, timeouts, circuit breaker, cache |
 | 12:44 | Exact version pins pushed; cloud install fails: `pillow==13.0.0.post1` does not exist on PyPI |
 | 12:47 | Fix 3: tested lower bounds instead of exact pins; app installs and starts |
+| 12:45 | Live log: every model answers **504 at exactly our 20 s deadline**; calls take 13 to 25 s |
+| 12:49 | Fix 4: minimal thinking level, parallel first calls; two calls succeed (13 s, 16 s) |
+| 12:52 | Follow-up call still 504s; Fix 5: Flash-Lite models first, output capped |
+| 12:56 | Full loop verified live: 3 Gemini checks to a confirmed root cause and work order |
 
 ## Root causes
+4. **Slow default reasoning.** Newer Flash models spend 15 s+ thinking before answering;
+   our structured task needs a fast model, not deep reasoning.
 1. **Hard-coded model name.** Google retires model names for new keys. One name in the
    code meant one point of failure.
 2. **No retry on transient errors.** A 503 is temporary, but the code treated it as final.

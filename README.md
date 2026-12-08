@@ -5,7 +5,7 @@ nameplate, enter the clamp-meter readings, and the app walks you to the root cau
 safe check at a time, then writes the work order. Feed it weeks of load logs and it
 tells you which machine will fail next, and roughly when.
 
-**Live demo:** _add Streamlit link here_
+**Live demo:** https://machine-fault-explainer.streamlit.app
 **Video walkthrough:** _add YouTube link here_
 
 Built solo by Paschal Okoh for **AI OpenBuild 2026** (Devpost).
@@ -111,9 +111,27 @@ with no database and one external API; those would add moving parts without fixi
 real failure. If it grew into a plant-wide system (shared logs, many technicians), the
 next steps would be a database with backups for the logs and a queue for photo jobs.
 
+## Security and operations
+
+- **Secrets:** the Gemini key lives only in Streamlit secrets; `.streamlit/secrets.toml` is
+  git-ignored and the key is never logged or shown.
+- **Prompt injection:** every prompt tells Gemini that technician notes and photos are data,
+  not instructions; the safety floor means even a manipulated reply cannot lower urgency.
+- **XSS / markdown injection:** all AI text and technician notes are sanitised (HTML tags,
+  links and images removed) before display; XSRF protection is on.
+- **No database, no URL fetching:** so SQL injection and SSRF do not apply.
+- **TLS:** served over HTTPS by Streamlit Cloud.
+- **Observability:** trace id on every AI log line; System health panel shows model,
+  calls, cache hits, avg and p95 latency, circuit breaker state, and success rate against a
+  **95% SLO** with the remaining error budget.
+- **Alerts:** a scheduled GitHub Action checks the live app every 6 hours; a failure emails
+  the owner (and keeps the free app warm, reducing cold starts).
+- **Versioning:** semantic versions in `version.py`, shown in the app, history in
+  `CHANGELOG.md`. **Incidents** are written up in `POSTMORTEM.md`.
+
 ## Testing
 
-- `pytest`: **58 unit tests** covering every threshold, the Theil-Sen forecast (including
+- `pytest`: **61 unit tests** covering every threshold, the Theil-Sen forecast (including
   an outlier test), days-to-limit maths, the troubleshooting loop (confirm, re-rank,
   end unconfirmed, step limit, no repeats, safety floor), nameplate cross-checks, photo
   output validation, PDF generation with unusual characters, and the reliability layer
@@ -168,7 +186,7 @@ vision.py         nameplate reader + photo inspection, with validation
 explainer.py      first assessment of a reading
 workorder.py      PDF work order
 llm.py            Gemini wrapper: fallback, retries, breaker, cache, rate limit, metrics
-tests/            58 unit tests + headless smoke test
+tests/            61 unit tests + headless smoke test
 .github/workflows CI: tests on every push
 Dockerfile        container with health check
 evals/            Gemini evaluation on labelled cases
